@@ -311,8 +311,8 @@ impl BrowserLogin {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
                     }
                     // Claude Code's terminal says why and waits to try again.
-                    if let Some((_, why)) = text.split_once("OAuth error: ").filter(|(_, why)| self.terminal && why.contains('\n')) {
-                        anyhow::bail!("{}", why.lines().next().unwrap_or_default().trim());
+                    if let Some((why, _)) = text.split_once("OAuth error: ").filter(|_| self.terminal).and_then(|(_, rest)| rest.split_once('\r')) {
+                        anyhow::bail!("{why}");
                     }
                     if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
                         self.write(b"\r").await?;

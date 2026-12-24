@@ -1698,8 +1698,9 @@ exit 0
 
 /// **Allowing Claude Code in sandboxes keeps a token beside the account and leaves its sign-in as it is.** The stand-in
 /// says and does what `claude setup-token` 2.1.358 did against a stand-in sign-in service: it needs a terminal, takes the
-/// pasted code with a Return, prints the token once and ends; after a refused code it says why and waits. Of 63 characters or
-/// more that come at once without a terminal's paste marks it drops the Return, and a real code has 92.
+/// pasted code with a Return, prints the token once and ends; after a refused code it says why, moves the cursor
+/// down and waits. Of 63 characters or more that come at once without a terminal's paste marks it drops the Return, and
+/// a real code has 92.
 #[tokio::test]
 async fn allowing_claude_in_sandboxes_keeps_a_token_beside_the_account() {
     let _env = crate::ProcessEnvRead::take();
@@ -1718,7 +1719,7 @@ code=$(/usr/bin/perl -e 'while (sysread STDIN, $_, 4096) {
   s/\r//g if length >= 63 && !/\e\[200~/; s/\e\[20[01]~//g; $c .= $_; if ($c =~ s/\r.*//s) { print $c; last }
 }')
 if [ "$code" != 'GOOD' ]; then
-  printf "\r\nOAuth error: That code wasn't accepted. Sign in again to get a new code.\r\nPress Enter to retry"
+  printf "\r\nOAuth error: That code wasn't accepted. Sign in again to get a new code.\r\033[2BPress Enter to retry"
   sleep 30
 fi
 printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_token-value\r\n\r\nStore this token securely.\r\n'
