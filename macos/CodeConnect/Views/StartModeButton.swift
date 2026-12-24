@@ -4,7 +4,8 @@ import SwiftUI
 /// The permission mode of a start, beside the model button: the chip and the list of the modes the agent offers that a
 /// run's reply box draws (`HostedSettingsButton`), a mode the list marks `confirm` in red and chosen only once the form's
 /// confirmation is answered (`confirmMode`). It names the mode chosen; while none is, the first of the agent's list,
-/// its own starting mode, named and checked. Its list opens upward over the form with its trailing edge on the chip's, as the model's does.
+/// its own starting mode, named and checked. Its list opens upward over the form from the chip's leading edge, as the
+/// model's does.
 struct StartModeButton: View {
     let modes: [MenuMode]
     /// The mode chosen; nil starts in the agent's own.
@@ -23,10 +24,9 @@ struct StartModeButton: View {
     private var inForce: MenuMode? { selected ?? modes.first }
     private var label: String { inForce?.label ?? RunSettingWords.permissionMode }
 
-    /// The list, its trailing edge on the chip's and inside the box.
+    /// The list, from the chip's leading edge and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
-        let width = startBox.width > 0 ? min(Theme.size(Self.width), startBox.width) : Theme.size(Self.width)
-        return (max(startBox.minX, chip.maxX - width), width)
+        PanelPlace.place(widest: Theme.size(Self.width), leading: chip.minX, box: startBox)
     }
 
     var body: some View {
@@ -35,7 +35,7 @@ struct StartModeButton: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 Text(label).foregroundStyle(inForce?.confirm == true ? Theme.red : Theme.text).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
+                StartGlyph.chevron
             }
             .font(InputBoxChip.font)
             .foregroundStyle(Theme.text2)

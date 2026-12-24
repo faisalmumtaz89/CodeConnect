@@ -37,8 +37,8 @@ struct SandboxStartRender {
             destination: destination, add: {}, openSandboxSettings: {}, choose: { _ in }, chooseSandbox: { _ in }
         )
         .padding(.leading, 40)
-        .frame(width: 700, height: 560, alignment: .bottomLeading)
-        .padding(.bottom, 30)
+        .frame(width: 700, height: 560, alignment: .topLeading)
+        .padding(.top, 30)
         .background(Theme.window)
     }
 
@@ -102,9 +102,9 @@ struct SandboxStartRender {
                 size: CGSize(width: 520, height: 0), wait: 0.5),
             "start-page-failed", in: out)
         // The second line under E2B says why it is dimmed, and the chip names the sandbox once one is chosen.
-        if !differs(open, dimmed, in: (x: 190, y: 715, width: 400, height: 30)) { failures.append("a dimmed row shows no reason") }
-        if !differs(agent, dimmed, in: (x: 190, y: 715, width: 400, height: 30)) { failures.append("every dimmed row shows the same reason") }
-        if !differs(open, chosen, in: (x: 80, y: 1064, width: 200, height: 56)) { failures.append("the chip does not name the sandbox") }
+        if !differs(open, dimmed, in: (x: 190, y: 422, width: 400, height: 30)) { failures.append("a dimmed row shows no reason") }
+        if !differs(agent, dimmed, in: (x: 190, y: 422, width: 400, height: 30)) { failures.append("every dimmed row shows the same reason") }
+        if !differs(open, chosen, in: (x: 80, y: 60, width: 200, height: 56)) { failures.append("the chip does not name the sandbox") }
         // A start that finished while its page was not up does not open its session over what the person does now.
         for (name, outcome, leaves) in [
             ("running", SandboxFlow.Outcome.running, 0), ("failed", .failed("no"), 0),

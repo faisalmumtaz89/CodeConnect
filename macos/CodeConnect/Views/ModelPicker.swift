@@ -1,10 +1,9 @@
 import CodeConnectKit
 import SwiftUI
 
-/// The model button at the bar's end, and its menu: the model picker (`ModelPickerCard`) over every agent's models,
-/// opening upward over the form with its trailing edge on the button's (screen 31), as a menu at the window's edge
-/// does. What each agent holds and every word the app adds are Kit's (`StartContext.models`); a model's label is the
-/// agent's own name for it, shown as sent.
+/// The model button on the bar, and its menu: the model picker (`ModelPickerCard`) over every agent's models,
+/// opening upward over the form from the button's leading edge. What each agent holds and every word the app adds are
+/// Kit's (`StartContext.models`); a model's label is the agent's own name for it, shown as sent.
 struct ModelButton: View {
     let context: StartContext
     let pick: StartModelChoice?
@@ -22,11 +21,9 @@ struct ModelButton: View {
     @State private var chip: CGRect = .zero
     /// The effort footer of the open picker, which stands under the field and the list within the height they are given.
     @State private var footerHeight: CGFloat = 0
-    /// The menu, the picker's width or the box's, its trailing edge on the button's and inside the box.
+    /// The menu, the picker's width or the box's, from the button's leading edge and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
-        let widest = ModelPickerMetrics.width
-        let width = startBox.width > 0 ? min(widest, startBox.width) : widest
-        return (max(startBox.minX, chip.maxX - width), width)
+        PanelPlace.place(widest: ModelPickerMetrics.width, leading: chip.minX, box: startBox)
     }
 
     private var checking: Bool { context.startAgents.contains { context.models($0) == .checking } }
@@ -37,14 +34,17 @@ struct ModelButton: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 if let pick { AgentMark(agent: AgentKind(pick.agent), diameter: 16) }
-                Text(label).font(InputBoxChip.font).fadingLine()
+                Text(name).foregroundStyle(pick == nil ? Theme.text3 : Theme.text).fadingLine()
+                if let effortLabel { Text("· \(effortLabel)").fixedSize() }
                 StartGlyph.chevron
             }
+            .font(InputBoxChip.font)
             .foregroundStyle(pick == nil ? Theme.text3 : Theme.text2)
             .inputBoxChip(open: open, bordered: true)
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: checking || context.modelChoices.isEmpty, id: "start.model"))
         .help(label)
+        .accessibilityLabel(label)
         // Nothing to choose while the computer is asked, or when no agent can start here (the form says why).
         .disabled(checking || context.modelChoices.isEmpty)
         .accessibilityIdentifier("start.model")
@@ -57,12 +57,10 @@ struct ModelButton: View {
         .closesPanel($open)
     }
 
-    private var label: String {
-        if checking { return StartContext.checkingTitle }
-        guard let pick else { return StartContext.noAgentTitle }
-        guard let effort = pick.listed(effort) else { return context.title(pick) }
-        return "\(context.title(pick)) · \(EffortChoice(effort).label)"
-    }
+    /// The model held, or why there is none.
+    private var name: String { checking ? StartContext.checkingTitle : pick.map(context.title) ?? StartContext.noAgentTitle }
+    private var effortLabel: String? { checking ? nil : pick?.listed(effort).map { EffortChoice($0).label } }
+    private var label: String { effortLabel.map { "\(name) · \($0)" } ?? name }
 
     /// The picker, as tall as what fits above the composer, up to 360 pt.
     private var menu: some View {

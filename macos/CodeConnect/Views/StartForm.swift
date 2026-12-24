@@ -524,11 +524,11 @@ struct StartForm: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 StartGlyph.folder
-                Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).fadingLine()
+                Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).foregroundStyle(Theme.text).fadingLine()
                 StartGlyph.chevron
             }
-            // While none is chosen, the folder is the piece still missing: the row's one lit, bordered chip.
-            .foregroundStyle(Theme.text)
+            // While none is chosen, the folder is the piece still missing: the row's one bordered chip.
+            .foregroundStyle(Theme.text2)
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.folder"))
@@ -769,7 +769,6 @@ struct StartForm: View {
             }
         } leading: {
             if noFiles(context) == nil { AttachButton(id: "start.attach", take: draft.attach) }
-        } trailing: {
             ModelButton(
                 context: agentComputer ?? context, pick: pick, inSandbox: inSandbox && agentComputer == nil,
                 effort: effort, open: $menuOpen,
@@ -783,6 +782,7 @@ struct StartForm: View {
                 )
                 .yields(4).zIndex(modeMenuOpen ? 1 : 0)
             }
+        } trailing: {
             startButton
         }
         .pastesFiles(noFiles(context) == nil && messageFocused, draft.attach)
@@ -1152,10 +1152,10 @@ struct ComputerButton: View {
             HStack(spacing: Theme.size(5)) {
                 if let destination {
                     ComputerMark(os: "sandbox", size: 12)
-                    Text(destination.listName).font(InputBoxChip.font).fadingLine()
+                    Text(destination.listName).font(InputBoxChip.font).foregroundStyle(Theme.text).fadingLine()
                 } else {
                     chosen.os == "linux" ? StartGlyph.server : StartGlyph.monitor
-                    Text(chosen.name).font(InputBoxChip.font).fadingLine()
+                    Text(chosen.name).font(InputBoxChip.font).foregroundStyle(Theme.text).fadingLine()
                 }
                 StartGlyph.chevron
             }

@@ -114,7 +114,8 @@ struct BranchRow: View {
             HStack(spacing: Theme.size(5)) {
                 StartGlyph.branch
                 // A branch's end says which it is ("feature/oauth-device-flow"): faded at its start.
-                Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).fadingLine(start: branch)
+                Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).foregroundStyle(Theme.text)
+                    .fadingLine(start: branch)
                 StartGlyph.chevron
             }
             .foregroundStyle(Theme.text2)
