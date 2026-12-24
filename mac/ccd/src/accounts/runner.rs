@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -224,19 +225,25 @@ impl BrowserLogin {
             argv.push(home.folder().as_os_str());
         }
         home.prepare_claude(env).await?;
-        let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
-        command.current_dir(home.folder()).kill_on_drop(true);
         let terminal = matches!(agent, "qwen-code" | "copilot") || *args == super::sandboxes::SETUP;
         let (output, input, child) = if terminal {
+            // Only the agent is on the terminal, which is its own once it opens it by name: a question from the login
+            // shell's files, as oh-my-zsh's when an update is due, would wait there unseen.
+            let on_terminal = ["/bin/sh", "-c", r#"exec "$@" <"$(tty <&2)" >&2"#, "sh"];
+            argv.splice(..0, on_terminal.map(OsStr::new));
             let (master, slave) = crate::terminal::open_terminal(240, 40)?;
             let input = master.try_clone()?;
-            command.env("TERM", "xterm-256color");
-            (
-                master,
-                input,
-                crate::spawn::spawn_in_terminal(command, slave)?,
-            )
+            let mut command = crate::start_session::agent_command(env, Some(home), &argv);
+            command
+                .current_dir(home.folder())
+                .env("TERM", "xterm-256color")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(slave);
+            (master, input, crate::spawn::spawn(&mut command)?)
         } else {
+            let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
+            command.current_dir(home.folder()).kill_on_drop(true);
             crate::spawn::spawn_login(command)?
         };
         Ok((

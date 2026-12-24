@@ -1700,7 +1700,8 @@ exit 0
 /// says and does what `claude setup-token` 2.1.358 did against a stand-in sign-in service: it needs a terminal, takes the
 /// pasted code with a Return, prints the token once and ends; after a refused code it says why, moves the cursor
 /// down and waits. Of 63 characters or more that come at once without a terminal's paste marks it drops the Return, and
-/// a real code has 92.
+/// a real code has 92. The login shell's files ask a question when they find a terminal, as oh-my-zsh does when an update
+/// is due: it is not on the one Claude Code is given, so nothing waits there unseen.
 #[tokio::test]
 async fn allowing_claude_in_sandboxes_keeps_a_token_beside_the_account() {
     let _env = crate::ProcessEnvRead::take();
@@ -1729,6 +1730,12 @@ printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_tok
     .unwrap();
     std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o700)).unwrap();
     test.claude = setup;
+    test.env.insert("SHELL".into(), "/bin/bash".into());
+    std::fs::write(
+        test.dir.join(".bash_profile"),
+        "if [ -t 0 ] || [ -t 1 ] || (: </dev/tty) 2>/dev/null; then read -r answer; fi\n",
+    )
+    .unwrap();
     let listed = |reply: &ServerMessage| match reply {
         ServerMessage::Accounts { accounts, .. } => accounts[0].sandboxes,
         other => panic!("{other:?}"),
