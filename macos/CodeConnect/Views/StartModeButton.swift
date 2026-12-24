@@ -41,7 +41,7 @@ struct StartModeButton: View {
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.mode"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.mode"))
         .help("\(RunSettingWords.permissionMode): \(label)")
         .accessibilityLabel(label)
         .accessibilityIdentifier("start.mode")

@@ -611,7 +611,7 @@ struct StartForm: View {
                         list.scrollTo(row)
                     }
                 }
-                // As tall as its rows, up to 260 pt or the room the pane has above the panel, then it scrolls. An exact
+                // As tall as its rows, up to 260 pt or the room the pane has under the chip, then it scrolls. An exact
                 // height: a panel is drawn over its button, which offers it only the button's own height, so a range
                 // would collapse the list to its least.
                 .frame(height: min(max(listHeight, 1), listMost))
@@ -705,10 +705,11 @@ struct StartForm: View {
     /// Where it runs, in a row over the box, whose menus open down over it; and the box, which the pane holds at its middle.
     private func composer(_ context: StartContext) -> some View {
         VStack(alignment: .leading, spacing: Theme.size(11)) {
-            placeRow(context).zIndex(folderOpen || computerMenuOpen || branchMenuOpen ? 1 : 0)
+            // Dropped files' plate, not quite opaque, stands over the row.
+            placeRow(context).opacity(filesDragged ? 0 : 1)
+                .zIndex(folderOpen || computerMenuOpen || branchMenuOpen ? 1 : 0)
             messageBox(context).alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { box = $0 }
         .environment(\.startBox, box)
     }
 
@@ -790,6 +791,7 @@ struct StartForm: View {
         #if DEBUG
             .task { AppModel.seedFixtureFiles(draft) }
         #endif
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { box = $0 }
     }
 
     /// Start: filled once it can be pressed; Return in the first message starts too, and ⌘↩ (the owner's word, 2026-11-22,

@@ -21,7 +21,7 @@ struct StartPane: View {
     @State private var standing: CGRect = .zero
     /// The place the form chose takes files.
     @State private var takesFiles = false
-    /// Where the form's box and the row over it stand in the panel: dropped files' plate stands above them.
+    /// Where the form's box stands in the panel: dropped files' plate stands above it, over the row there.
     @State private var box: CGRect = .zero
 
     var body: some View {
