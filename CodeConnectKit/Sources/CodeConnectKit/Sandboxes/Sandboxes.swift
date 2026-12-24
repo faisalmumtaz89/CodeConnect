@@ -122,7 +122,7 @@ extension SandboxClient {
         guard let version = line.split(whereSeparator: { $0.isWhitespace }).dropFirst().first else { throw SandboxError.invalidResponse }
         if String(version).compare(release.version, options: .numeric) == .orderedAscending {
             _ = try await command(release.install, in: box)
-            _ = try await command("if pid=$(pgrep -x ccd); then kill \"$pid\"; fi", in: box)
+            _ = try await command(stopCCD, in: box)
         } else {
             do { return try await open(box) }
             catch { try Task.checkCancellation() }
@@ -131,6 +131,15 @@ extension SandboxClient {
         return try await open(box)
     }
 }
+
+/// Stops a sandbox's ccd and waits until its port is free. E2B reaches a local port through a socat of its own, which
+/// ends up to a second after the ccd: one started before that is never reached.
+let stopCCD = """
+if pid=$(pgrep -x ccd); then
+  kill $pid
+  while kill -0 $pid 2>/dev/null || pgrep -f '[s]ocat.*:8787' >/dev/null; do sleep 0.1; done
+fi
+"""
 
 func sandboxEnvironment(_ sessionID: String, _ secret: String, root: String? = nil) -> [String: String] {
     var environment = ["CODECONNECT_SANDBOX_SESSION": sessionID, "CODECONNECT_SANDBOX_SECRET": secret]

@@ -19,6 +19,8 @@ final class SandboxMoveTests: XCTestCase {
         let log: Log
         /// What starting the sandbox's daemon waits for, or fails with.
         var starting: @Sendable () async throws -> Void = {}
+        /// What a command prints.
+        var says = ""
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
 
         var box: ActiveSandbox {
@@ -40,7 +42,7 @@ final class SandboxMoveTests: XCTestCase {
         func setTimer(_ box: ActiveSandbox) async throws {}
         func command(_ script: String, in box: ActiveSandbox) async throws -> String {
             log.add("command " + script)
-            return ""
+            return says
         }
         func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
             log.add("start \(sessionID) root=\(root ?? "none")")
@@ -96,6 +98,19 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertEqual(made.root, "/Users/me/.codeconnect")
         let kept = log.kept["UID1"]
         XCTAssertEqual(kept, made, "the record is kept before anything is sent")
+    }
+
+    /// **A ccd is started only once the one before it is gone, with E2B's forwarder to its port.** An older sandbox gets
+    /// this release's ccd, and a move starts ccd again with home's root. Must-fail: a kill that waits for neither, after
+    /// which about one sandbox in seven is never reached.
+    func testACCDStartsOnceTheOneBeforeItAndItsForwarderAreGone() async throws {
+        let log = Log()
+        let provider = Provider(log: log, says: "ccd 0.19.69 (protocol 2.100)")
+        try await provider.connect(provider.box, record: record) { _ in log.add("open") }
+        XCTAssertEqual(log.steps, ["command ccd --version", "command " + provider.release.install, "command " + stopCCD,
+                                   "start UID1 root=/Users/me/.codeconnect", "open"])
+        XCTAssertTrue(stopCCD.contains("while kill -0 $pid 2>/dev/null || pgrep -f '[s]ocat.*:8787'"), stopCCD)
+        XCTAssertTrue(SandboxMove.paths(root: "/cc", folder: "/code/app").hasSuffix(stopCCD))
     }
 
     /// **A sandbox whose daemon does not start gives up the move and is deleted**: the move is given up at home, the

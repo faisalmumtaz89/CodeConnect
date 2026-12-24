@@ -279,7 +279,7 @@ public struct SandboxMove: Sendable {
         for d in \(Shell.quoted(root)) \(Shell.quoted(parent)); do
           sudo mkdir -p "$d" && sudo chown "$(id -u):$(id -g)" "$d"
         done
-        if pid=$(pgrep -x ccd); then kill $pid; while kill -0 $pid 2>/dev/null; do sleep 0.1; done; fi
+        \(stopCCD)
         """
     }
 
