@@ -3,11 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
-## CodeConnect 0.19.82, with the iPhone app 1.1.62
+## CodeConnect 0.19.83, with the iPhone app 1.1.62
 
 - A session in a sandbox can keep its agent on one of your computers. Claude Code or Codex then uses the sign-in, MCP servers and hooks it has there, and its commands and file changes happen in the sandbox. CodeConnect asks at each start; set a default in Settings › Integrations › Where agents run.
 - On the iPhone, New Session in a project opens with that project already chosen, instead of asking for the computer first.
 - When a Claude Code session moves home from a sandbox, project memory files that another session updated meanwhile are no longer replaced by older copies.
+- On the Mac, a session that moves to another group in the list no longer keeps its old name and state there.
 
 ## CodeConnect 0.19.80
 
