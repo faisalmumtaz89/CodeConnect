@@ -109,7 +109,7 @@ final class SandboxMoveTests: XCTestCase {
         try await provider.connect(provider.box, record: record) { _ in log.add("open") }
         XCTAssertEqual(log.steps, ["command ccd --version", "command " + provider.release.install, "command " + stopCCD,
                                    "start UID1 root=/Users/me/.codeconnect", "open"])
-        XCTAssertTrue(stopCCD.contains("while kill -0 $pid 2>/dev/null || pgrep -f '[s]ocat.*:8787'"), stopCCD)
+        XCTAssertTrue(stopCCD.contains("while kill -0 $pid 2>/dev/null || pgrep -f '^socat .*:8787'"), stopCCD)
         XCTAssertTrue(SandboxMove.paths(root: "/cc", folder: "/code/app").hasSuffix(stopCCD))
     }
 

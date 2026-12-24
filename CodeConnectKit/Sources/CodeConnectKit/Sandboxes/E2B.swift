@@ -96,11 +96,7 @@ struct E2B: SandboxClient {
     func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
         let (row, timeout) = try await start("/v2/sandboxes", ["templateID": template(size), "metadata": ["name": name],
             "autoPause": true, "autoResume": ["enabled": false], "network": ["allowPublicTraffic": false]])
-        return try await finishMaking(row.string("sandboxID")) {
-            let box = try active(row, timeout: timeout)
-            try await startCCD(in: box, sessionID: sessionID, secret: secret, root: nil)
-            return box
-        }
+        return try await finishMaking(row.string("sandboxID")) { try active(row, timeout: timeout) }
     }
 
     func wake(_ id: String) async throws -> ActiveSandbox {

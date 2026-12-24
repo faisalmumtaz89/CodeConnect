@@ -137,7 +137,7 @@ extension SandboxClient {
 let stopCCD = """
 if pid=$(pgrep -x ccd); then
   kill $pid
-  while kill -0 $pid 2>/dev/null || pgrep -f '[s]ocat.*:8787' >/dev/null; do sleep 0.1; done
+  while kill -0 $pid 2>/dev/null || pgrep -f '^socat .*:8787' >/dev/null; do sleep 0.1; done
 fi
 """
 

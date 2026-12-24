@@ -67,7 +67,6 @@ struct VercelSandbox: SandboxClient {
         return try await finishMaking(name) {
             let box = try active(row)
             _ = try await command(release.install, in: box)
-            try await startCCD(in: box, sessionID: sessionID, secret: secret, root: nil)
             return box
         }
     }
