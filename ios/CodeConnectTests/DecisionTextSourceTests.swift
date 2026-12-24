@@ -41,12 +41,14 @@ final class DecisionTextSourceTests: XCTestCase {
             ("DecisionCard.swift", ["CodexCard.changesOmitted(in: approval.card.toolInput)"]),
             ("DecisionCard.swift", ["let cwd = CodexCard.cwd(in: approval.card.toolInput)"]),
         ]),
-        Rule(pattern: #"\.cwd\b"#, sites: [
+        Rule(pattern: #"\.(cwd|workingFolder)\b"#, sites: [
             // Copied, never drawn: the daemon's bytes go to the pasteboard.
-            ("FleetView.swift", ["CCPasteboard.copy(row.summary.cwd)"]),
-            ("SessionDetailView.swift", ["if let summary { CCPasteboard.copy(summary.cwd) }"]),
+            ("FleetView.swift", ["CCPasteboard.copy(row.summary.workingFolder)"]),
+            ("SessionDetailView.swift", ["if let summary { CCPasteboard.copy(summary.workingFolder) }"]),
             // Handed to a new session as its folder, never drawn.
-            ("HostedSettingsSheet.swift", ["private var folder: String? { model.shownSummary(for: sessionKey)?.cwd }"]),
+            ("HostedSettingsSheet.swift", [
+                "private var folder: String? { project?.path ?? model.shownSummary(for: sessionKey)?.cwd }",
+            ]),
             ("DecisionCard.swift", ["let cwd = CodexCard.cwd(in: approval.card.toolInput)"]),
         ]),
         // The raw tool input of a call line: its presence only, never drawn.
