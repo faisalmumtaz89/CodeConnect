@@ -97,7 +97,8 @@ final class StartAccountsUITests: XCTestCase {
         capture("iphone-allow-menu")
         tap(app.buttons["Allow in sandboxes"])
         XCTAssertTrue(app.staticTexts["Couldn’t allow Claude in sandboxes"].waitForExistence(timeout: 10))
-        tap(app.buttons["accounts.login.ok"])
+        XCTAssertTrue(app.buttons["accounts.login.retry"].exists)
+        tap(app.buttons["accounts.add.cancel"])
         XCTAssertTrue(row.waitForExistence(timeout: 10))
     }
 

@@ -3180,8 +3180,7 @@ public enum MoveStage: String, Codable, Sendable {
     }
 }
 
-/// How the sign-in a sandbox was given stands: home gave it a new one, it works and home has a newer one to give, or its
-/// agent was refused with it.
+/// How the sign-in a sandbox was given stands: home gave it one, or its agent was refused with it.
 public enum SandboxSignInStep: String, Decodable, Equatable, Sendable {
     case signedIn = "signed_in", expired
 
