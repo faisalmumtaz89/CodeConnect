@@ -354,8 +354,9 @@ struct FleetList: View {
             } else if index > 0 {
                 Color.clear.frame(height: Theme.size(8))
             }
-            ForEach(group.entries) { entry in
-                entryRows(entry, keys: keys, selectable: selectable, highlight: highlight,
+            // A row's identity names its group: the lazy list never redraws one that takes its identity to another.
+            ForEach(group.entries.map { (id: "\(group.id)/\($0.id)", entry: $0) }, id: \.id) { _, entry in
+                entryRows(entry, group: group.id, keys: keys, selectable: selectable, highlight: highlight,
                           computerFirst: layout.grouping == .computer && highlight == nil)
             }
             more(group)
@@ -364,13 +365,15 @@ struct FleetList: View {
 
     /// A session's row, and under it, unfolded, the sessions it started, on its guide line.
     @ViewBuilder private func entryRows(
-        _ entry: SessionList.Entry, keys: [String: String], selectable: [String], highlight: String? = nil,
+        _ entry: SessionList.Entry, group: String = "", keys: [String: String], selectable: [String],
+        highlight: String? = nil,
         computerFirst: Bool = false
     ) -> some View {
         runRow(entry.row, entry: entry, computerFirst: computerFirst, keys: keys,
                choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
-            ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
+            let children = entry.children.enumerated().map { (id: "\(group)/\($1.id)", index: $0, row: $1) }
+            ForEach(children, id: \.id) { _, index, child in
                 runRow(
                     child, guide: .init(first: index == 0, more: index + 1 < entry.children.count),
                     keys: keys,

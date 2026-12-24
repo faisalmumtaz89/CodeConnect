@@ -81,6 +81,54 @@ struct FleetBranchRender {
                 withExtendedLifetime(window) {}
             }
         }
+        // A session that joins another group's rows is still drawn as it is, and so is the one it started: the list
+        // reads as one opened afresh.
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        func sessions(_ cwd: String, _ title: (String, String)) throws -> [SessionSummary] {
+            try [("0", "/work/sample", "Session 0"), ("1", cwd, title.0), ("2", cwd, title.1)].map { key, cwd, title in
+                var json: [String: Any] = [
+                    "session_uid": key, "session_id": key, "cwd": cwd, "lifecycle": "running", "link": "attached",
+                    "last_seq": 1, "agent": "codex", "title": title,
+                    "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+                ]
+                if key == "2" { json["started_by"] = ["session_uid": "1"] }
+                return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: json))
+            }
+        }
+        func list() -> (NSWindow, NSView) {
+            let host = NSHostingView(rootView: FleetList(
+                layout: .constant(ListLayout(opened: ["1"])), filter: .constant(nil), opened: .constant(nil), newRun: {},
+                newSessionIn: { _, _ in }, addComputer: {}, openSettings: {})
+                .frame(width: FleetList.width, height: 360)
+                .rowMenuHost(RowMenu()).confirmationHost()
+                .environment(machines).environment(Setup(installer: nil, pairing: pairing))
+                .environment(\.colorScheme, .dark))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: FleetList.width, height: 360),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            return (window, host)
+        }
+        func picture(_ host: NSView) -> Data {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded()
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return rep.tiffRepresentation!
+        }
+        for named in [("Named", "Helper"), ("Session", "Named")] {
+            model.adoptSummariesForTesting(try sessions("/work/other", ("Session", "Helper")))
+            let (window, host) = list()
+            let apart = picture(host)
+            model.adoptSummariesForTesting(try sessions("/work/sample", ("Session", "Helper")))
+            let joined = picture(host)
+            model.adoptSummariesForTesting(try sessions("/work/sample", named))
+            let renamed = picture(host)
+            let (freshWindow, fresh) = list()
+            if apart == joined || joined == renamed || renamed != picture(fresh) {
+                failures.append("A session that joined another group is drawn as it was (\(named))")
+            }
+            withExtendedLifetime((window, freshWindow)) {}
+        }
         if !failures.isEmpty { failures.forEach { print($0) }; exit(EXIT_FAILURE) }
         print("Nested session renders passed")
     }
