@@ -40,6 +40,7 @@ use tokio::sync::{mpsc::UnboundedSender, Mutex};
 
 use crate::agent_record::{self, Record};
 use crate::sandbox_link::{Link, Target};
+use crate::sandbox_signin::Denied;
 use crate::state::Daemon;
 use crate::store_move::{Claim, Flip, Package, Place, HOME};
 
@@ -48,6 +49,9 @@ use crate::store_move::{Claim, Flip, Package, Place, HOME};
 const PART_BYTES: usize = 512 * 1024;
 /// How long a sandbox has to answer one message of a move.
 const ASK_WAIT: Duration = Duration::from_secs(120);
+
+/// The minor from which a sandbox takes its agent's sign-in from home.
+const SIGN_IN_MINOR: u32 = 102;
 /// How often a move looks again at a turn it waits for, and home at a sandbox that is freezing.
 const POLL: Duration = Duration::from_millis(500);
 /// How long a stopped agent has to end before the move gives up.
@@ -150,6 +154,17 @@ fn refused(move_id: &str, why: &str) -> ServerMessage {
     ServerMessage::move_failed(move_id, why)
 }
 
+/// [`refused`] in the words of `why`, naming the Claude account the person has yet to allow in sandboxes.
+fn denied(move_id: &str, why: &anyhow::Error) -> ServerMessage {
+    let mut message = refused(move_id, &format!("{why:#}"));
+    if let (ServerMessage::MoveState { allow_account, .. }, Some(Denied::Allow(id))) =
+        (&mut message, why.downcast_ref())
+    {
+        *allow_account = Some(id.clone());
+    }
+    message
+}
+
 /// The moving messages a connection sends, answered: what is said at once, and what a running move says later on
 /// `replies`. `None` for a message that is not about a move.
 pub(crate) async fn handle(
@@ -197,6 +212,33 @@ pub(crate) async fn handle(
         ClientMessage::WorkspaceMove(m) => workspace_move(daemon, m)
             .await
             .unwrap_or_else(|e| refused(&m.move_id, &format!("{e:#}"))),
+        ClientMessage::SignInSandbox {
+            move_id,
+            session_uid,
+            address,
+            headers,
+            secret,
+        } => {
+            let target = Target {
+                address: address.clone(),
+                headers: headers.clone(),
+                secret: secret.clone(),
+                session_uid: session_uid.clone(),
+                ..Default::default()
+            };
+            match sign_in(daemon, move_id, &target).await {
+                Ok(()) => state(move_id, MoveStage::Active, Some(session_uid)),
+                Err(why) => denied(move_id, &why),
+            }
+        }
+        ClientMessage::SandboxCredential {
+            move_id,
+            agent,
+            credential,
+        } => match crate::sandbox_signin::take(daemon, agent, credential).await {
+            Ok(()) => state(move_id, MoveStage::Active, None),
+            Err(why) => refused(move_id, &format!("{why:#}")),
+        },
         ClientMessage::ClaimMove {
             move_id,
             direction,
@@ -773,7 +815,7 @@ pub(crate) async fn claim(
         (MoveDirection::Out, None, Some(start)) => match begin(daemon, move_id, start, place).await
         {
             Ok(row) => row,
-            Err(why) => return refused(move_id, &why),
+            Err(why) => return denied(move_id, &why),
         },
         (_, Some(reference), None) => match daemon.resolve_optional(reference).await {
             Ok(Some(row)) => row,
@@ -801,6 +843,11 @@ pub(crate) async fn claim(
     if direction == MoveDirection::Out && start.is_none() {
         if let Some(why) = stays_home(daemon, &row.session_uid).await {
             return refused(move_id, &why);
+        }
+        let account = crate::sandbox_signin::account_of(daemon, &row.session_uid, &row.agent)
+            .and_then(|account| Ok(crate::sandbox_signin::ready(&row.agent, &account)?));
+        if let Err(why) = account {
+            return denied(move_id, &why);
         }
     }
     let uid = row.session_uid.clone();
@@ -858,26 +905,35 @@ async fn stays_home(daemon: &Arc<Daemon>, uid: &str) -> Option<String> {
 }
 
 /// Record the session `start` names, which begins in a sandbox under `move_id`: its row, ended and never run, titled by
-/// its first message, and the move's claim, before anything is sent. Again for the same move, the session it recorded.
+/// its first message, on the account any start would take, and the move's claim, before anything is sent. Again for the
+/// same move, the session it recorded.
 async fn begin(
     daemon: &Arc<Daemon>,
     move_id: &str,
     start: &SandboxStart,
     place: &str,
-) -> Result<crate::store::SessionRow, String> {
+) -> Result<crate::store::SessionRow> {
     if let Ok(Some((uid, _))) = daemon.store.place_of_move(move_id) {
         return match daemon.db.get_session(uid).await {
             Ok(Some(row)) => Ok(row),
-            _ => Err("This computer could not read the session it recorded.".into()),
+            _ => bail!("This computer could not read the session it recorded."),
         };
     }
     if !Path::new(&start.cwd).is_absolute() || !Path::new(&start.cwd).is_dir() {
-        return Err(format!(
-            "There is no folder {} on this computer.",
-            start.cwd
-        ));
+        bail!("There is no folder {} on this computer.", start.cwd);
     }
-    let uid = protocol::uid::new().map_err(|err| err.to_string())?;
+    let account = crate::accounts::spread::choose(
+        daemon,
+        &protocol::root_dir(),
+        &start.agent,
+        None,
+        &crate::start_session::phone_environment(),
+        None,
+    )
+    .await?
+    .context("Add an account before starting a session.")?;
+    crate::sandbox_signin::ready(&start.agent, &account)?;
+    let uid = protocol::uid::new()?;
     let row = dormant(uid, start.agent.clone(), start.cwd.clone());
     // Home takes it in its agent's own default mode: the mode a new session starts in.
     let kept = row.clone();
@@ -889,10 +945,18 @@ async fn begin(
     daemon
         .db
         .run(move |store| {
-            store.begin_in_sandbox(&kept, &move_id, &place, Some("{}"), title.as_deref())
+            let account = Some(account.row_and_slot());
+            store.begin_in_sandbox(
+                &kept,
+                account,
+                &move_id,
+                &place,
+                Some("{}"),
+                title.as_deref(),
+            )
         })
         .await
-        .map_err(|err| format!("The session could not be recorded: {err:#}"))?;
+        .context("The session could not be recorded")?;
     Ok(row)
 }
 
@@ -1043,8 +1107,12 @@ where
             .run(move |store| store.freeze_out(&u, &m, Some(&mode)))
             .await?;
         tell(MoveStage::Sending).await;
-        let mut open = Link::open(target).await?;
+        let mut open = Link::open_new(target).await?;
         serves(&open, uid)?;
+        // A sandbox made by an older app signs its agent in by itself.
+        if open.minor >= SIGN_IN_MINOR {
+            crate::sandbox_signin::give(daemon, &mut open, uid, move_id, &row.agent).await?;
+        }
         // The code first, at the same path there. Its refusals are in words; the move holds, nothing moved, for the
         // device to cancel or run again.
         let folder = Path::new(&row.cwd);
@@ -1677,11 +1745,29 @@ fn agent_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<Option<Pa
     ))
 }
 
-/// Whether home's own agent can start the session `uid` (installed, signed in), or why not.
+/// Give the sandbox the session `target` names is in its agent's sign-in again ([`ClientMessage::SignInSandbox`]).
+async fn sign_in(daemon: &Arc<Daemon>, move_id: &str, target: &Target) -> Result<()> {
+    let uid = &target.session_uid;
+    let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    let row = daemon.db.get_session(uid.clone()).await?;
+    let row = row.context("There is no such session on this computer.")?;
+    if !matches!(daemon.store.place(uid)?, Some(place) if !place.here) {
+        bail!("This session is not in a sandbox.");
+    }
+    let mut link = Link::open(target).await?;
+    if serves(&link, uid).is_err() || link.minor < SIGN_IN_MINOR {
+        bail!("This sandbox takes no sign-in from this computer. Move the session home.");
+    }
+    crate::sandbox_signin::give(daemon, &mut link, uid, move_id, &row.agent).await
+}
+
+/// Whether home's own agent can start the session `uid` (installed, signed in), or why not: on the account its next
+/// start takes.
 async fn can_start(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<(), String> {
     let environment = crate::start_session::phone_environment();
-    let account = account(daemon, uid, agent)
-        .map_err(|err| format!("Its account's folder could not be read: {err}."))?;
+    let account = Some(
+        crate::sandbox_signin::account_of(daemon, uid, agent).map_err(|err| format!("{err:#}"))?,
+    );
     let configured = daemon.config.agent_bin(agent);
     match agent {
         AgentKind::Claude => crate::start_session::claude_preflight(
@@ -1909,7 +1995,7 @@ pub(crate) async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage
 }
 
 /// Until the session `uid`'s turn has ended and no card of it is open.
-async fn until_quiet(daemon: &Arc<Daemon>, uid: &str) {
+pub(crate) async fn until_quiet(daemon: &Arc<Daemon>, uid: &str) {
     loop {
         let running = match daemon.codex_commands(uid).await {
             Some(commands) => {

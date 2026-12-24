@@ -408,8 +408,11 @@ where
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
-    // A sandbox's sign-in, told to each of its devices as it stands and as it changes (minor 96).
-    let mut sign_in_seen = daemon.sandbox.get().map(|_| daemon.sign_in.subscribe());
+    // The sign-in of a sandbox's agent, told to each of its devices as it stands and as it changes (minor 102).
+    let mut sign_in_seen = daemon
+        .sandbox
+        .get()
+        .map(|_| crate::sandbox_signin::subscribe(&daemon));
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
     // Which device this connection belongs to, if any.
@@ -715,7 +718,7 @@ where
                         timer.touch();
                         timer.capped()
                     };
-                    if capped && matches!(parsed, ClientMessage::StartSession { .. } | ClientMessage::Compose { .. } | ClientMessage::SendText { .. } | ClientMessage::Answer { .. } | ClientMessage::SandboxSignIn { .. }) {
+                    if capped && matches!(parsed, ClientMessage::StartSession { .. } | ClientMessage::Compose { .. } | ClientMessage::SendText { .. } | ClientMessage::Answer { .. }) {
                         send(&mut sink, &ServerMessage::Error {
                             code: "sandbox_cap".into(), message: "The monthly cap has been reached.".into()
                         }).await?;
@@ -776,7 +779,7 @@ where
                 }
                 // A move's messages, off the loop: a move waits for a turn and sends a session.
                 if is_move(&parsed) {
-                    if device_id.is_none() || (!private_transport && matches!(parsed, ClientMessage::SandboxReach(_) | ClientMessage::WorkspaceControl { .. } | ClientMessage::FetchMove { .. } | ClientMessage::StageMove { .. })) {
+                    if device_id.is_none() || (!private_transport && matches!(parsed, ClientMessage::SandboxReach(_) | ClientMessage::SignInSandbox { .. } | ClientMessage::SandboxCredential { .. } | ClientMessage::WorkspaceControl { .. } | ClientMessage::FetchMove { .. } | ClientMessage::StageMove { .. })) {
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device moves a session".into(),
@@ -1405,8 +1408,8 @@ where
                 }
             }, if device_id.is_some() => {
                 if changed.is_err() { return Ok(()); }
-                let shown = sign_in_seen.as_mut().and_then(|seen| seen.borrow_and_update().as_ref().map(|shown| shown.message()));
-                if let Some(shown) = shown { send(&mut sink, &shown).await?; }
+                let state = sign_in_seen.as_mut().and_then(|seen| seen.borrow_and_update().clone());
+                if let Some(state) = state { send(&mut sink, &ServerMessage::SandboxSignIn(state)).await?; }
             }
 
             titled = async {
@@ -1606,22 +1609,6 @@ where
             };
             send(sink, &reply).await?;
         }
-        ClientMessage::SandboxSignIn { agent, again } => {
-            if daemon.sandbox.get().is_some() && device_id.is_some() {
-                crate::sandbox_signin::start(daemon, agent, again);
-            } else {
-                send(
-                    sink,
-                    &ServerMessage::Error {
-                        code: "not_authorised".into(),
-                        message: "Only a sandbox signs its agent in.".into(),
-                    },
-                )
-                .await?;
-            }
-        }
-        ClientMessage::SandboxSignInCode { code } => daemon.sign_in.submit(code),
-        ClientMessage::CancelSandboxSignIn => daemon.sign_in.cancel(),
         ClientMessage::Ping => {
             send(sink, &ServerMessage::Pong).await?;
             // Each ping is the device reaching this computer. The apps send one every ten
@@ -1672,6 +1659,8 @@ where
         | ClientMessage::ClaimMove { .. }
         | ClientMessage::WorkspaceMove(_)
         | ClientMessage::SandboxReach(_)
+        | ClientMessage::SignInSandbox { .. }
+        | ClientMessage::SandboxCredential { .. }
         | ClientMessage::WorkspaceControl { .. }
         | ClientMessage::Compose { .. }
         | ClientMessage::OpenToolStream { .. }
@@ -2498,6 +2487,8 @@ fn is_move(message: &ClientMessage) -> bool {
         ClientMessage::ClaimMove { .. }
             | ClientMessage::WorkspaceMove(_)
             | ClientMessage::SandboxReach(_)
+            | ClientMessage::SignInSandbox { .. }
+            | ClientMessage::SandboxCredential { .. }
             | ClientMessage::WorkspaceControl { .. }
             | ClientMessage::RunMove { .. }
             | ClientMessage::GetMove { .. }
@@ -4744,96 +4735,6 @@ pub(crate) mod tests {
                 "{reply}"
             );
         }
-    }
-
-    /// **Every device of a sandbox sees the one sign-in, whichever connection started it (SI1, SI3).** A device starts
-    /// Claude's sign-in and every connection, one that says hello afterwards included, is told its link; that device's
-    /// connection ends and the sign-in goes on, waiting on stdin, for the code a second device brings; no code or link
-    /// is in the first connection's later frames. A computer's daemon refuses to start one. Must-fail: with the
-    /// sign-in kept per connection, the second device is told nothing and the first one's end kills the prompt.
-    #[tokio::test]
-    async fn every_device_of_a_sandbox_sees_its_one_sign_in_across_reconnects() {
-        let _env = crate::ProcessEnvRead::take();
-        let dir =
-            std::env::temp_dir().join(format!("ccd-signin-ws-{}", protocol::uid::new().unwrap()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let claude = dir.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then [ -f \"$(dirname \"$0\")/in\" ] && echo '{\"loggedIn\": true, \"email\": \"a@example.test\"}' && exit 0; echo '{\"loggedIn\": false}'; exit 1; fi\necho 'https://claude.ai/oauth/authorize?fixture'; read -r line; echo \"$line\" > \"$(dirname \"$0\")/line\"; case \"$line\" in good#*) touch \"$(dirname \"$0\")/in\"; exit 0;; esac; exit 1\n").unwrap();
-        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let (server, _device) = live_server(protocol::config::Config {
-            claude_bin: Some(claude.display().to_string()),
-            ..Default::default()
-        })
-        .await;
-        let (mut computer, _) = server
-            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
-            .await;
-        computer
-            .send(Message::Text(
-                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude"}).to_string(),
-            ))
-            .await
-            .unwrap();
-        let refused = next_json(&mut computer).await.expect("a refusal");
-        assert_eq!(refused["code"], "not_authorised", "{refused}");
-
-        sandboxed(&server);
-        let (mut first, _) = server
-            .hello_with_frame(hello_as(&server.token, "CodeConnect Mac"))
-            .await;
-        first
-            .send(Message::Text(
-                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude"}).to_string(),
-            ))
-            .await
-            .unwrap();
-        let told = next_json(&mut first).await.expect("the sign-in's link");
-        assert_eq!(told["type"], "sandbox_sign_in", "{told}");
-        assert_eq!(told["step"], "waiting");
-        assert_eq!(told["link"], "https://claude.ai/oauth/authorize?fixture");
-        assert_eq!(told["needs_code"], true);
-        drop(first);
-
-        let (mut second, _) = server
-            .hello_with_frame(hello_as(&server.token, "CodeConnect"))
-            .await;
-        let seen = next_json(&mut second)
-            .await
-            .expect("the sign-in goes on for a device that says hello later");
-        assert_eq!(seen["link"], told["link"], "{seen}");
-        second
-            .send(Message::Text(
-                serde_json::json!({"type": "sandbox_sign_in_code", "code": "good#MARKER-STATE"})
-                    .to_string(),
-            ))
-            .await
-            .unwrap();
-        let done = loop {
-            let frame = next_json(&mut second).await.expect("the sign-in's end");
-            if frame["step"] == "signed_in" {
-                break frame;
-            }
-        };
-        assert_eq!(done["email"], "a@example.test");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("line")).unwrap().trim(),
-            "good#MARKER-STATE"
-        );
-        // At the cap the cap wins: no sign-in is started for a sandbox that has used its month (SI4).
-        server.daemon.timer.lock().unwrap().cap();
-        second
-            .send(Message::Text(
-                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude", "again": true})
-                    .to_string(),
-            ))
-            .await
-            .unwrap();
-        let refused = next_json(&mut second)
-            .await
-            .expect("the cap refuses a new sign-in");
-        assert_eq!(refused["code"], "sandbox_cap", "{refused}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // ------------------------------------------- the push compatibility matrix
@@ -10603,6 +10504,7 @@ pub(crate) mod tests {
     async fn workspace(root: &std::path::Path) -> (LiveServer, LiveServer, serde_json::Value) {
         use serde_json::json;
         let (home, _) = mode_home(root, &root.join("no-host")).await;
+        crate::sandbox_signin::signed_in(&home.store, &protocol::agent::AgentKind::Claude);
         let (sandbox, _) = live_server(Default::default()).await;
         let uid = sandboxed(&sandbox);
         let mut m = json!({"type":"workspace_move","move_id":uid,"session_uid":uid,"direction":"out",
@@ -11149,12 +11051,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
         store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
-        let home = crate::agent_record::agent_home(
-            &protocol::agent::AgentKind::Claude,
-            None,
-            &crate::start_session::phone_environment(),
-        )
-        .unwrap();
+        let home = crate::sandbox_signin::signed_in(store, &protocol::agent::AgentKind::Claude);
         let project = home.join("projects").join("-moving-project");
         std::fs::create_dir_all(project.join("memory")).unwrap();
         std::fs::write(
@@ -11196,12 +11093,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
         store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
-        let home = crate::agent_record::agent_home(
-            &protocol::agent::AgentKind::Codex,
-            None,
-            &crate::start_session::phone_environment(),
-        )
-        .unwrap();
+        let home = crate::sandbox_signin::signed_in(store, &protocol::agent::AgentKind::Codex);
         let day = home.join("sessions").join("2026").join("12").join("17");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(
@@ -12591,6 +12483,223 @@ pub(crate) mod tests {
         run_to_end(device, sandbox, move_id, interrupt).await;
     }
 
+    /// The device's word that the sandbox `sandbox` of the session `uid` needs its agent's sign-in, and home's answer.
+    async fn signs_in(
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        sandbox: &LiveServer,
+        uid: &str,
+    ) -> serde_json::Value {
+        let move_id = protocol::uid::new().unwrap();
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "sign_in_sandbox", "move_id": move_id,
+                "session_uid": uid, "address": format!("http://{}", sandbox.addr), "headers": {}, "secret": sandbox.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        loop {
+            let frame = next_json_within(device, Duration::from_secs(20))
+                .await
+                .expect("home answers");
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "move_state" && frame["move_id"] == move_id {
+                return frame;
+            }
+        }
+    }
+
+    /// Where the sign-in in `sandbox` stands, as a device that connects now is told.
+    fn stands(sandbox: &LiveServer) -> Option<protocol::ws::SignInStep> {
+        let seen = crate::sandbox_signin::subscribe(&sandbox.daemon);
+        let step = seen.borrow().as_ref().map(|state| state.step);
+        step
+    }
+
+    /// **Home asks a sandbox just made until its service answers.** Its port opens a moment after home first asks.
+    /// Must-fail: asked once, as a sandbox that runs is.
+    #[tokio::test]
+    async fn a_new_sandbox_is_asked_until_its_service_answers() {
+        let _env = crate::ProcessEnvRead::take();
+        let uid = protocol::uid::new().unwrap();
+        let sandbox = sandbox_for(&uid).await;
+        let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let target = crate::sandbox_link::Target {
+            address: format!("http://{address}"),
+            secret: sandbox.token.as_str().into(),
+            session_uid: uid,
+            ..Default::default()
+        };
+        assert!(crate::sandbox_link::Link::open(&target).await.is_err());
+        let served = sandbox.addr;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let port = TcpListener::bind(address).await.unwrap();
+            let (mut home, _) = port.accept().await.unwrap();
+            let mut service = TcpStream::connect(served).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut home, &mut service).await;
+        });
+        let link = crate::sandbox_link::Link::open_new(&target).await.unwrap();
+        assert_eq!(link.minor, protocol::PROTOCOL_MINOR);
+    }
+
+    /// **Codex in a sandbox runs on its session's account at home, which alone can renew it.** The sandbox gets the
+    /// login as the session goes there, never what renews it; a day later it says its login is due, and home gives it a
+    /// newer one; once Codex was refused with one, home renews it however new it is. Must-fail: a login passed on whole.
+    #[tokio::test]
+    async fn codex_in_a_sandbox_runs_on_the_login_its_home_renews() {
+        if crate::ran_alone(
+            "ws_server::tests::codex_in_a_sandbox_runs_on_the_login_its_home_renews",
+        ) {
+            return;
+        }
+        use protocol::agent::AgentKind;
+        use protocol::ws::SignInStep;
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join("codex");
+        std::fs::write(
+            &codex,
+            r#"#!/bin/sh
+[ "$1" = --version ] && echo 'codex-cli 9.9.9'
+[ "$1" = app-server ] || exit 0
+while IFS= read -r line; do case "$line" in
+  *'"id":1,'*) echo '{"id":1,"result":{"userAgent":"stand-in"}}';;
+  *'"refreshToken":true'*)
+    echo renewed >> "$(dirname "$0")/renewals"
+    n=$(grep -c . "$(dirname "$0")/renewals")
+    printf '{"auth_mode":"chatgpt","last_refresh":"%s","tokens":{"id_token":"id-%s","access_token":"access-%s","refresh_token":"refresh-%s","account_id":"fixture-account"}}'       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$n" "$n" > "$CODEX_HOME/auth.json"
+    echo '{"id":2,"result":{"account":{"email":"one@example.test","planType":"plus","type":"chatgpt"}}}';;
+esac; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let renewals = || {
+            std::fs::read_to_string(root.path().join("renewals"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let config = protocol::config::Config {
+            codex_bin: Some(codex.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (home, _) = live_server(config).await;
+        let folder = moving_folder(root.path());
+        let uid = ended_codex_session(&home.store, &folder);
+        let kept = crate::agent_record::agent_home(
+            &AgentKind::Codex,
+            None,
+            &crate::start_session::phone_environment(),
+        )
+        .unwrap()
+        .join("auth.json");
+        let given = || {
+            assert_eq!(protocol::fsperm::mode_of(&kept).unwrap(), 0o600);
+            let login = protocol::fsperm::private_json(&kept).unwrap();
+            assert_eq!(
+                login["tokens"]["refresh_token"], "",
+                "what renews it stays home"
+            );
+            assert_eq!(login["tokens"]["account_id"], "fixture-account");
+            login["tokens"]["access_token"].as_str().unwrap().to_owned()
+        };
+        let sandbox = sandbox_for(&uid).await;
+        let (mut device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+
+        move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+        assert_eq!((given().as_str(), renewals()), ("fixture-access", 0));
+        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+
+        // A day later: both copies are as old.
+        let own =
+            crate::sandbox_signin::signed_in(&home.store, &AgentKind::Codex).join("auth.json");
+        for path in [&own, &kept] {
+            let mut login = protocol::fsperm::private_json(path).unwrap();
+            login["last_refresh"] = "2026-01-01T00:00:00Z".into();
+            std::fs::write(path, login.to_string()).unwrap();
+        }
+        assert_eq!(stands(&sandbox), Some(SignInStep::Due));
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "active", "{answered}");
+        assert_eq!((given().as_str(), renewals()), ("access-1", 1));
+        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+
+        // Refused with a login renewed just now: home renews it again.
+        crate::sandbox_signin::refused(&sandbox.daemon, AgentKind::Codex, "401".into()).await;
+        assert_eq!(stands(&sandbox), Some(SignInStep::Expired));
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "active", "{answered}");
+        assert_eq!((given().as_str(), renewals()), ("access-2", 2));
+        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+    }
+
+    /// **Claude Code goes to a sandbox only on an account the person allowed there.** One not allowed yet is named in
+    /// the refusal, before anything is made; an allowed one gives the sandbox its token, and once Claude Code is refused
+    /// with that token, the account has to be allowed again. Must-fail: a refusal that keeps the token.
+    #[tokio::test]
+    async fn claude_goes_to_a_sandbox_only_on_an_account_allowed_there() {
+        if crate::ran_alone(
+            "ws_server::tests::claude_goes_to_a_sandbox_only_on_an_account_allowed_there",
+        ) {
+            return;
+        }
+        use protocol::agent::AgentKind;
+        use protocol::ws::SignInStep;
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir().unwrap();
+        let (home, _) = live_server(Default::default()).await;
+        let folder = moving_folder(root.path());
+        let (mut device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let account = home.store.add_account("claude", "Work").unwrap();
+        home.store.activate_account("claude", &account.id).unwrap();
+        let start = |move_id: &str| {
+            ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": move_id, "direction": "out",
+                "place": "E2B", "start": {"cwd": folder, "agent": "claude", "prompt": "first"}}),
+            )
+        };
+        let refused = protocol::uid::new().unwrap();
+        device.send(start(&refused)).await.unwrap();
+        let answered = move_state_at(&mut device, &refused, &["failed"]).await;
+        assert_eq!(answered["allow_account"], account.id.as_str(), "{answered}");
+        assert_eq!(
+            home.store.list_sessions().unwrap().len(),
+            0,
+            "nothing is recorded"
+        );
+
+        crate::accounts::sandboxes::keep(&account.id, "sk-ant-oat01-allowed").unwrap();
+        let begun = protocol::uid::new().unwrap();
+        device.send(start(&begun)).await.unwrap();
+        let answered = move_state_at(&mut device, &begun, &["claimed"]).await;
+        let uid = answered["session_uid"].as_str().unwrap().to_owned();
+        let on = home.store.run_account(&uid).unwrap().unwrap();
+        assert_eq!(on.id, account.id, "it runs on that account");
+        let sandbox = sandbox_for(&uid).await;
+        run_to_end(&mut device, &sandbox, &begun, false).await;
+        let environment = crate::start_session::phone_environment();
+        let token = environment.get(std::ffi::OsStr::new("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert_eq!(token.unwrap(), "sk-ant-oat01-allowed");
+
+        crate::sandbox_signin::refused(&sandbox.daemon, AgentKind::Claude, "401".into()).await;
+        assert_eq!(stands(&sandbox), Some(SignInStep::Expired));
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["allow_account"], account.id.as_str(), "{answered}");
+        assert!(crate::accounts::sandboxes::token(&account.id).is_none());
+        crate::accounts::sandboxes::keep(&account.id, "sk-ant-oat01-again").unwrap();
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "active", "{answered}");
+        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+    }
+
     /// A turn of the Claude run `uid` in `store`, its claude's init reporting `mode`, as claude's init is filed.
     fn claude_ran(store: &crate::store::Store, uid: &str, mode: &str) {
         use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
@@ -12856,6 +12965,7 @@ pub(crate) mod tests {
             ));
             let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
             let folder = moving_folder(&root);
+            crate::sandbox_signin::signed_in(&home.store, &protocol::agent::AgentKind::Claude);
             let uid = if case == "begun" {
                 let begin = format!("m-begin-{}", root.display());
                 let begin = begin.replace('/', "-");

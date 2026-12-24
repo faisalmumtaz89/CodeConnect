@@ -413,8 +413,14 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 }
                 let facts = match (agent, codex, claude) {
                     (AgentKind::Codex, Some(codex), _) => {
-                        crate::accounts::read_facts(environment, &home, codex, Some(&daemon.store))
-                            .await
+                        crate::accounts::read_facts(
+                            environment,
+                            &home,
+                            codex,
+                            Some(&daemon.store),
+                            false,
+                        )
+                        .await
                     }
                     (AgentKind::Claude, _, Some(claude)) => {
                         let facts = crate::accounts::claude_login(environment, &home, claude).await;
@@ -4016,8 +4022,11 @@ pub(crate) fn phone_environment() -> HashMap<OsString, OsString> {
     let session = (crate::state::launchd_label().as_deref() == Some(protocol::launchd_label()))
         .then(|| session_environment(&own))
         .flatten();
-    #[allow(unused_mut)]
     let mut environment = phone_environment_from(own, session);
+    // Claude Code in a sandbox signs in with what home gave the sandbox ([`crate::sandbox_signin`]).
+    if let Some(token) = crate::sandbox_signin::claude_token() {
+        environment.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token.into());
+    }
     // A test given a person's own home (a bare `cargo test`) runs in a temporary one, so nothing it starts sees theirs.
     #[cfg(test)]
     if !environment

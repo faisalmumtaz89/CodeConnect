@@ -44,6 +44,8 @@ public final class Machines {
     /// The provider whose Change Cap sheet Settings opens with, once it shows: Raise Cap on a session at its cap (C13).
     public var raisingCap: SandboxProvider?
     var linking: Set<String> = []
+    /// What each session's home was last asked for its sandbox's sign-in, by session (`renewSignIns`).
+    var renewals: [String: SignInRenewal] = [:]
     /// The flows that start a session in a sandbox, until each ends: a start does not know its session until it opens.
     var starts: [SandboxFlow] = []
     /// The link generation of each computer's model that the orphan sweep last ran on.
@@ -120,6 +122,7 @@ public final class Machines {
             self?.reconcileSandboxes()
             if let model { self?.sweepOrphans(after: model) }
         }
+        model.onSignIns = { [weak self] in self?.renewSignIns() }
         model.onStartedChildren = { [weak self, weak model] requestID, children in
             guard let self, let model else { return }
             self.begin(children, of: requestID, from: model)
@@ -204,8 +207,8 @@ public final class Machines {
                 owned.machineName = row.machineName
                 row = owned
             }
-            // A sign-in the person has yet to approve in the sandbox waits on them, as any request does: a move's, or the
-            // start's of a session this device begins there (C5).
+            // A move or a start waiting for the person to allow their account in sandboxes waits on them, as any request
+            // does.
             if flow(session: row.id)?.needsYou == true { row.status = .blocked }
             row.projectFolder = sandboxes.first { $0.sandboxSession == row.id }?.projectFolder
             return withStanding(row)
@@ -392,6 +395,7 @@ public final class Machines {
             },
             home: { (destination()?.machineName ?? record?.home ?? "your computer", destination()?.linkOffline ?? true) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
+        model.onSignIns = { [weak self] in self?.renewSignIns() }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         model.sandboxPlace = { [weak self] in self?.standing(session: $0)?.place }

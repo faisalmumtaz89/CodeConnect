@@ -1069,7 +1069,7 @@ struct SessionDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if let flow = machines.flow(session: key), flow.kind != .signInAgain {
+                if let flow = machines.flow(session: key) {
                     SandboxMoveSteps(flow: flow) { machines.dismissFlow(session: key) }
                 }
                 if machines.standing(session: key) != nil, let row = machines.fleet.first(where: { $0.id == key }) {

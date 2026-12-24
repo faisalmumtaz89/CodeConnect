@@ -1,9 +1,8 @@
 import CodeConnectKit
 import SwiftUI
 
-/// The page of a session begun in a sandbox, in the form's place: the step under way as its heading, the steps with
-/// their marks, and at the sign-in step what the person does to approve the agent there (Cancel stops the start from the
-/// first step on). When the session opens the page gives way to it; a page coming up on a start already opened or
+/// The page of a session begun in a sandbox, in the form's place: the step under way as its heading and the steps with
+/// their marks. When the session opens the page gives way to it; a page coming up on a start already opened or
 /// cancelled gives way to the form.
 struct SandboxStartPage: View {
     let flow: SandboxFlow
@@ -34,10 +33,7 @@ struct SandboxStartPage: View {
         VStack(alignment: .leading, spacing: Theme.size(14)) {
             Text(flow.headline).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
             VStack(alignment: .leading, spacing: Theme.size(8)) {
-                ForEach(flow.lines) { line in
-                    step(line)
-                    if line.id == .signingIn, line.mark == .needsYou { SandboxSignInView(step: flow, width: 420).padding(.leading, Theme.size(20)) }
-                }
+                ForEach(flow.lines) { step($0) }
             }
         }
         .frame(width: Theme.size(440), alignment: .leading)
@@ -61,8 +57,6 @@ struct SandboxStartPage: View {
             ProgressView().controlSize(.small).scaleEffect(0.7)
         case .waiting:
             Image(systemName: "circle.dashed").font(.system(size: Theme.size(12))).foregroundStyle(Theme.text3)
-        case .needsYou:
-            StateIcon(status: .blocked)
         }
     }
 

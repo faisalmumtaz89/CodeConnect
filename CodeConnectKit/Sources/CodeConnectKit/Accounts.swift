@@ -19,6 +19,8 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     /// What its agent says of it; nil until the computer has read it.
     public let facts: AccountFacts?
     public let factsPending: Bool
+    /// The person allowed this Claude account in sandboxes (minor 102).
+    public let sandboxes: Bool
 
     public var reconnectRequired: Bool {
         guard agent == "claude", let providerID, let live = facts?.providerID else { return false }
@@ -53,7 +55,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public var signedOut: Bool { signedIn == false && !signingIn }
 
     private enum CodingKeys: String, CodingKey {
-        case id, agent, label, facts
+        case id, agent, label, facts, sandboxes
         case signedIn = "signed_in"
         case signingIn = "signing_in"
         case factsPending = "facts_pending"
@@ -74,6 +76,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         email = try c.decodeIfPresent(String.self, forKey: .email)
         factsPending = try c.decodeIfPresent(Bool.self, forKey: .factsPending) ?? false
+        sandboxes = try c.decodeIfPresent(Bool.self, forKey: .sandboxes) ?? false
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }
 }

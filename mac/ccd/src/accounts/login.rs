@@ -121,7 +121,7 @@ async fn facts(
 ) -> Option<AccountFacts> {
     match agent {
         "claude" => read_claude_facts(env, home, program).await,
-        "codex" => read_facts(env, home, program, None).await,
+        "codex" => read_facts(env, home, program, None, false).await,
         _ => None,
     }
 }
@@ -230,18 +230,25 @@ pub(crate) async fn staged_login(
     };
     let (mut cancelled, prompt) =
         flow.map_or((None, None), |f| (Some(f.cancelled), Some(f.prompt)));
-    let verify = verify_login(
-        store,
-        signs,
-        env,
-        agents,
-        (agent, target),
-        &request,
-        wait,
-        prompt,
-        method.as_deref(),
-        &mut stage,
-    );
+    let verify = async {
+        if method.as_deref() == Some(protocol::ws::SANDBOXES) {
+            return sandboxes::allow(store, signs, env, agents, target, &request, wait, prompt)
+                .await;
+        }
+        verify_login(
+            store,
+            signs,
+            env,
+            agents,
+            (agent, target),
+            &request,
+            wait,
+            prompt,
+            method.as_deref(),
+            &mut stage,
+        )
+        .await
+    };
     let result = tokio::select! {
         biased;
         _ = async { if let Some(cancelled) = cancelled.as_mut() { let _ = cancelled.await; } }, if cancelled.is_some() => Err(("login_cancelled", anyhow!("Sign-in cancelled."))),

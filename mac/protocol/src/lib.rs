@@ -1153,13 +1153,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
 ///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
 ///   * `95` — A device sets the sandbox deadline and allowance and learns when it is quiet or capped.
-///   * `96` — A sandbox signs its agent in with the agent's own flow, approved by the person in their own browser. A
-///     device starts it ([`ws::ClientMessage::SandboxSignIn`]); every device is told where it stands
-///     ([`ws::ServerMessage::SandboxSignIn`], [`ws::SandboxSignInState`]): Claude's link and the code to bring back
-///     ([`ws::ClientMessage::SandboxSignInCode`], carried only to the waiting prompt), or Codex's link and device
-///     code with the time left; then the account approved. [`ws::ClientMessage::CancelSandboxSignIn`] ends it with
-///     no credential left. A sign-in going counts as a turn waiting on the person, up to an hour. An agent refused
-///     (401) pauses the session and says so with step `expired`.
+///   * `96` — A sandbox signs its agent in with the agent's own flow (removed in 102).
 ///   * `97` — A sandbox session ends. [`ws::ClientMessage::RunMove`] `interrupt` (and [`ws::ClientMessage::FreezeMove`]
 ///     `interrupt`, which home passes on) has the sandbox stop its working turn at once, as End does at home, before the
 ///     session comes home. A turn a sandbox's own end cut (its host found gone after a pause that kept only files) is
@@ -1177,7 +1171,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     its GitHub.
 ///   * `101` — [`ws::ClientMessage::WorkspaceMove`] transfers a checkout independently of the conversation.
 ///     The sandbox serves its changes and shell. The folder's computer keeps the baseline for GitHub and return.
-pub const PROTOCOL_MINOR: u32 = 101;
+///   * `102` — A sandbox's agent runs on its session's account at home, with no sign-in of its own. Home keeps the login
+///     and gives the sandbox what the agent needs ([`ws::ClientMessage::SandboxCredential`]) as the session goes there,
+///     and again when a device that reaches both asks ([`ws::ClientMessage::SignInSandbox`]), which it does when the
+///     sandbox says so ([`ws::ServerMessage::SandboxSignIn`]). A Claude account is allowed in sandboxes once a year
+///     ([`ws::SANDBOXES`], [`ws::AgentAccount::sandboxes`]); a move that needs it names the account
+///     (`allow_account`). A session that begins in a sandbox records its account as any start does.
+pub const PROTOCOL_MINOR: u32 = 102;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

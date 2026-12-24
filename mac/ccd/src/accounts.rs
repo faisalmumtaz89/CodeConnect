@@ -33,7 +33,8 @@ mod login;
 mod opencode;
 mod profile;
 mod runner;
-pub(crate) use runner::{handoff, plain, validate_response, LoginFlow, LoginInput};
+pub(crate) mod sandboxes;
+pub(crate) use runner::{LoginFlow, LoginInput};
 pub(crate) mod spread;
 pub(crate) use history::{carry_transcript, Transcript};
 pub(crate) use login::{
@@ -604,6 +605,7 @@ pub(crate) fn listing(
         accounts: accounts
             .into_iter()
             .map(|account| protocol::ws::AgentAccount {
+                sandboxes: sandboxes::token(&account.id).is_some(),
                 provider_id: account.provider_id,
                 same_as: None,
                 id: account.id,
@@ -1186,25 +1188,30 @@ fn claude_windows(
 
 /// What the codex at `codex` says of the account whose home `account` supplies: its email and
 /// plan (`account/read`) and its usage windows (`account/rateLimits/read`), asked of an app-server started in that
-/// home and ended once it has answered. None when it could not be asked or did not answer within [`FACTS_WAIT`].
+/// home and ended once it has answered. None when it could not be asked or did not answer within [`FACTS_WAIT`]. With
+/// `renew`, Codex renews the account's login first.
 pub(crate) async fn read_facts(
     environment: &HashMap<OsString, OsString>,
     account: &AccountEnv,
     codex: &Path,
     usage: Option<&crate::store::Store>,
+    renew: bool,
 ) -> Option<protocol::ws::AccountFacts> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let initialize = concat!(
         r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"codeconnect-ccd","title":"CodeConnect daemon","version":"0"}}}"#,
         "\n",
     );
-    let asking = concat!(
-        r#"{"method":"initialized"}"#,
-        "\n",
-        r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#,
-        "\n",
-        r#"{"id":3,"method":"account/rateLimits/read","params":{}}"#,
-        "\n",
+    let asking = format!(
+        concat!(
+            r#"{{"method":"initialized"}}"#,
+            "\n",
+            r#"{{"id":2,"method":"account/read","params":{{"refreshToken":{}}}}}"#,
+            "\n",
+            r#"{{"id":3,"method":"account/rateLimits/read","params":{{}}}}"#,
+            "\n",
+        ),
+        renew
     );
     let mut args = vec![codex.as_os_str(), std::ffi::OsStr::new("app-server")];
     args.extend(codex_store(Some(account)));
@@ -1527,7 +1534,7 @@ async fn login_in_slot(
     wait: std::time::Duration,
     prompt: Option<runner::Prompt>,
     args: &[&str],
-) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<String>>> {
     let (browser, mut child) =
         runner::BrowserLogin::start(environment, account, home, program, args).await?;
     let (end, mut ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
@@ -1811,6 +1818,7 @@ fn remove_row(
     if let Err(err) = store.remove_account(&account.id) {
         return unavailable(request_id, "remove the account", err);
     }
+    sandboxes::forget(&account.id);
     // The remaining accounts' sign-ins are what is held; the read behind the answer asks again.
     listing(store, Some(request_id))
 }
@@ -2530,7 +2538,7 @@ done
         row: &super::Account,
         request: String,
         wait: std::time::Duration,
-    ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    ) -> tokio::task::JoinHandle<anyhow::Result<String>> {
         let home = super::AccountEnv::for_account(&protocol::root_dir(), row)
             .unwrap()
             .unwrap();
@@ -2803,7 +2811,7 @@ done
         // slow read between the two would age the first.
         facts.read(
             &a.id,
-            super::read_facts(&environment, &on_a, &codex, Some(&store)).await,
+            super::read_facts(&environment, &on_a, &codex, Some(&store), false).await,
         );
         assert_eq!(
             facts.claim_stale(&keys),
@@ -2840,7 +2848,7 @@ done
             let home = if key == a.id { &on_a } else { &on_b };
             facts.read(
                 &key,
-                super::read_facts(&environment, home, &codex, Some(&store)).await,
+                super::read_facts(&environment, home, &codex, Some(&store), false).await,
             );
         }
         let told = serde_json::to_value(facts.told(super::listing(&store, None))).unwrap();
@@ -2888,7 +2896,8 @@ done
                 .unwrap()
                 .unwrap(),
                 &codex,
-                Some(&store)
+                Some(&store),
+                false
             )
             .await,
             None,

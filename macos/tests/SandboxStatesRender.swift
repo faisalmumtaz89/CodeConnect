@@ -1,5 +1,5 @@
 // Run against a Debug build of the Mac app: a session in a sandbox that is paused, at its provider's cap or has its agent's
-// sign-in refused (boards C10, C13, C14), in the list, in its pane, over its reply box, in its Changes and Terminal, and as the Remove card;
+// sign-in run out (boards C10, C13, C14), in the list, in its pane, over its reply box, in its Changes and Terminal, and as the Remove card;
 // and one starting in a sandbox, moved to one, coming home, and paused when the app opens again (C5, C9, C11, C10),
 // drawn offstage to PNGs (2 pixels to the point) that are compared with the boards.
 import AppKit
@@ -93,7 +93,7 @@ struct SandboxStatesRender {
     /// The home computer, paired and live, listing a session in E2B whose sandbox this device holds a link to, standing as
     /// `standing` says; with `asks`, its turn there asked at that time to run a command and waits on the card.
     @MainActor static func machines(
-        paused: Bool = false, waking: Bool = false, atCap: Bool = false, quietAt: Date? = nil, signIn: SandboxSignInState? = nil,
+        paused: Bool = false, waking: Bool = false, atCap: Bool = false, quietAt: Date? = nil,
         homeOffline: Bool = false, asks: Date? = nil
     ) throws -> Machines {
         let pairing = PairingStore(ephemeral: true)
@@ -135,12 +135,12 @@ struct SandboxStatesRender {
             held.connection.injectForTesting(event)
         }
         held.connection.simulateDisconnectForTesting()
-        held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt, signIn: signIn)
+        held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt)
         return machines
     }
 
-    /// The home computer listing a session this device is starting in E2B, its start at the sign-in `signIn`.
-    @MainActor static func starting(signIn: SandboxSignInState) throws -> Machines {
+    /// The home computer listing a session this device is starting in E2B, its start at `step`.
+    @MainActor static func starting(_ step: SandboxFlow.Step) throws -> Machines {
         let machines = try machines()
         machines.dropSandbox(session: "load-test")
         let listed = try JSONDecoder().decode(SessionSummary.self, from: Data("""
@@ -151,7 +151,7 @@ struct SandboxStatesRender {
             """.utf8))
         machines.models[0].connection.injectForTesting(.sessions([listed]))
         machines.starts = [
-            .fixture(step: .signingIn, signIn: signIn, took: [.making: 1.6, .configuring: 2.4], session: "load-test")
+            .fixture(step: step, took: [.making: 1.6, .configuring: 2.4], session: "load-test")
         ]
         return machines
     }
@@ -179,7 +179,6 @@ struct SandboxStatesRender {
         UserDefaults.standard.set("sandbox-states", forKey: "CC_RENDER_WINDOW")
         var failures: [String] = []
         let listSize = CGSize(width: 260, height: 360)
-        let signIn = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
         let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))!
 
         func row(_ machines: Machines) throws -> FleetRow {
@@ -195,7 +194,14 @@ struct SandboxStatesRender {
         try write(snapshot(StatesList(machines: try machines(paused: true, waking: true)), size: listSize, wait: 1), "list-waking", in: out)
         let cap = snapshot(StatesList(machines: try machines(paused: true, atCap: true)), size: listSize, wait: 1)
         try write(cap, "list-cap", in: out)
-        let refused = snapshot(StatesList(machines: try machines(paused: true, signIn: signIn)), size: listSize, wait: 1)
+        // `draw` while the agent's sign-in there ran out as `state` says (`fixtureStanding`).
+        func ranOut(_ state: String, _ draw: () throws -> NSBitmapImageRep) rethrows -> NSBitmapImageRep {
+            UserDefaults.standard.set(state, forKey: "CC_SANDBOX_STANDING")
+            UserDefaults.standard.set("load-test", forKey: "CC_SANDBOX_STANDING_SESSION")
+            defer { UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_STANDING") }
+            return try draw()
+        }
+        let refused = try ranOut("home-off") { snapshot(StatesList(machines: try machines()), size: listSize, wait: 1) }
         try write(refused, "list-sign-in", in: out)
 
         // A paused sandbox is not offline: its row and its header read alike whether its link is down, as it is while
@@ -224,31 +230,22 @@ struct SandboxStatesRender {
         let capMachines = try machines(paused: true, atCap: true)
         let capBand = snapshot(StatesBand(machines: capMachines, row: try row(capMachines)), size: CGSize(width: 696, height: 0), wait: 1)
         try write(capBand, "band-cap", in: out)
-        let signMachines = try machines(paused: true, signIn: signIn)
-        let signBand = snapshot(StatesBand(machines: signMachines, row: try row(signMachines)), size: CGSize(width: 696, height: 0), wait: 1)
+        let signMachines = try machines(homeOffline: true)
+        let signBand = try ranOut("home-off") {
+            snapshot(StatesBand(machines: signMachines, row: try row(signMachines)), size: CGSize(width: 696, height: 0), wait: 1)
+        }
         try write(signBand, "band-sign-in", in: out)
         let awayMachines = try machines(paused: true, atCap: true, homeOffline: true)
         let awayBand = snapshot(StatesBand(machines: awayMachines, row: try row(awayMachines)), size: CGSize(width: 696, height: 0), wait: 1)
         try write(awayBand, "band-cap-home-away", in: out)
-        // Sign In Again under way: the sign-in step, with its code pasted.
-        let again = try machines(paused: true, signIn: signIn)
-        let record = SandboxRecord(provider: .e2b, id: "s", size: SandboxSize(), sessionID: "load-test", home: "lumen5090", secret: "x")
-        let waiting = SandboxSignInState(
-            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
-        again.flows["load-test"] = .fixture(step: .signingIn, signIn: waiting, job: .signInAgain(record))
-        UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        let againBand = snapshot(StatesBand(machines: again, row: try row(again)), size: CGSize(width: 696, height: 0), wait: 1)
-        try write(againBand, "band-sign-in-again", in: out)
-        UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
-
-        // A start this device makes, on its session's own page: its steps and the sign-in.
+        // A start this device makes, on its session's own page: its steps.
         let startPane = CGSize(width: 760, height: 560)
-        let startingMachines = try starting(signIn: waiting)
+        let startingMachines = try starting(.configuring)
         let startStep = snapshot(StatesPane(machines: startingMachines, row: try row(startingMachines)), size: startPane, wait: 1)
-        try write(startStep, "pane-start-sign-in", in: out)
-        // The same start with its sign-in refused: only the step on the page tells the two apart.
-        let refusedStart = try starting(signIn: signIn)
-        let startRefused = snapshot(StatesPane(machines: refusedStart, row: try row(refusedStart)), size: startPane, wait: 1)
+        try write(startStep, "pane-start", in: out)
+        // The same start a step on: only the step on the page tells the two apart.
+        let laterStart = try starting(.sending)
+        let startLater = snapshot(StatesPane(machines: laterStart, row: try row(laterStart)), size: startPane, wait: 1)
 
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
@@ -286,22 +283,15 @@ struct SandboxStatesRender {
 
         // Each state reads differently, and a session that is running draws nothing over its reply box.
         let box = (x: 0, y: 0, width: 1400, height: 400)
-        if !differs(startStep, startRefused, in: (x: 0, y: 0, width: 1520, height: 1120)) {
+        if !differs(startStep, startLater, in: (x: 0, y: 0, width: 1520, height: 1120)) {
             failures.append("a start's steps do not show on its session's page")
         }
         if !differs(plain, paused, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads as a running one") }
         if !differs(paused, cap, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a row at the cap reads as a paused one") }
-        if !differs(cap, refused, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a refused sign-in reads as the cap") }
+        if !differs(cap, refused, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a sign-in that ran out reads as the cap") }
         if !differs(capBand, signBand, in: box) { failures.append("the cap and the sign-in say the same") }
         if !differs(quietBand, none, in: box) { failures.append("a quiet pause is not said") }
         if !differs(capBand, awayBand, in: box) { failures.append("home away does not dim the way home") }
-        if !differs(signBand, againBand, in: box) { failures.append("Sign In Again does not show the sign-in step") }
-        // The sign-in step stands under the title's words, not past them.
-        if let (title, step) = wordColumns(againBand) {
-            if abs(title - step) > 1 { failures.append("the sign-in step starts at \(step / 2) pt, its title's words at \(title / 2) pt") }
-        } else {
-            failures.append("the Sign In Again band draws no title with a line under it")
-        }
         if !differs(quietBand, wakingBand, in: box) { failures.append("a waking sandbox reads as a paused one") }
         if !differs(changes, terminal, in: (x: 1000, y: 0, width: 1200, height: 1240)) { failures.append("the terminal does not say it is paused") }
         if !differs(remove, removeStart, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("a start's Remove card reads as a session's") }
@@ -536,8 +526,8 @@ struct SandboxStatesRender {
         return pane
     }
 
-    /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
-    /// (C9); coming home (C11); and paused, the app opened again (C10). What the starts' panes draw wrong, in words.
+    /// Starting in E2B (C5); moved there and waiting for its next message (C9); coming home (C11); and paused, the app
+    /// opened again (C10). What the start's pane draws wrong, in words.
     @MainActor static func handovers(in out: URL) throws -> [String] {
         var failures: [String] = []
         // A start's reply box names no model home has not listed: the chip is the agent's mark alone (its glyph ends at
@@ -615,17 +605,6 @@ struct SandboxStatesRender {
         reconnected.connection.simulateCapabilitiesForTesting(
             Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
         try scene(reopenedMoving, "load-test", "reopened-moving-home", in: out)
-
-        // Starting in E2B on another device, at its agent's sign-in (C5): the step here, from this device's link, a code pasted.
-        let elsewhere = try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch())
-        let held = try XCTUnwrapModel(elsewhere.holdSandbox(session: starting.sessionUID))
-        held.connection.simulateConnectedForTesting()
-        held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
-            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
-        UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        let elsewherePane = try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
-        UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
-        if inked(elsewherePane, in: chipWords) { failures.append("the chip of a start at its sign-in names a model") }
 
         let copy = try started("flipped")
         let (kept, root) = (pairing(), scratch())

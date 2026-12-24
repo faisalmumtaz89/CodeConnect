@@ -32,7 +32,7 @@ extension Machines {
                 mode: SandboxMoveWords.homeMode(homeModel.summary(for: row.id), modes: modes), working: working,
                 ran: record.map {
                     SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: $0.provider).vcpuMS(of: $0), cpus: $0.size.cpus)
-                }, stashes: stashes, workspace: record?.workspaceCWD != nil)
+                }, stashes: stashes)
         }
         guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else { return nil }
         return SandboxMoveWords.moveOutAsk(
@@ -40,7 +40,7 @@ extension Machines {
     }
 
     /// Move `row` where its menu item names: out to the Default provider, or home. The steps land in the session's
-    /// timeline (`flows`) and the person approves the agent's sign-in there. Throws, in words, before anything is made.
+    /// timeline (`flows`). Throws, in words, before anything is made.
     @MainActor
     @discardableResult
     public func move(_ row: FleetRow, providers: SandboxProviders) throws -> SandboxFlow {
@@ -73,7 +73,6 @@ extension Machines {
                         default: return try await folder.connection.move(frame)
                         }
                     }, job: .moveHome(record),
-                    link: { SandboxDaemonLink(client: $0) },
                     open: { [weak self] record, _ in
                         if folder !== home { home.refreshFleet() }
                         await self?.handedHome(record.sessionID, to: folder)
@@ -90,7 +89,6 @@ extension Machines {
                 doing: .init(
                     client: { try await Machines.providerClient(provider) },
                     home: { try await home.connection.move($0) }, job: .moveOut(session: row.id),
-                    link: { SandboxDaemonLink(client: $0) },
                     open: { [weak self] record, client in try await self?.openLinked(record, client: client) }))
         }
         flows[row.id] = flow
@@ -116,13 +114,11 @@ extension Machines {
     // MARK: Sessions already in a sandbox
 
     /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as a copy a
-    /// sandbox writes, or as starting in one on another device (`startsElsewhere`), that this device has a record for and
-    /// holds no link to, and whose move is not under way (its flow links it). While a start of this device's does not know
-    /// its session yet, any start home lists may be that one, and none is linked.
+    /// sandbox writes, that this device has a record for and holds no link to, and whose move is not under way (its flow
+    /// links it).
     func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
-        let ownUnknown = starts.contains { $0.outcome == .running && $0.session == nil }
-        return models.flatMap(\.fleet).compactMap { row in
-            guard row.summary.sandboxProvider != nil, row.summary.isCopy || row.summary.place?.moving == nil || startsElsewhere(row.id) && !ownUnknown,
+        models.flatMap(\.fleet).compactMap { row in
+            guard row.summary.sandboxProvider != nil, row.summary.isCopy || row.summary.place?.moving == nil,
                 !sandboxes.contains(where: { $0.sandboxSession == row.id }), !linking.contains(row.id),
                 flows[row.id]?.outcome != .running
             else { return nil }
@@ -130,8 +126,7 @@ extension Machines {
         }
     }
 
-    /// The session `key` is starting in a sandbox: its computer still writes it, starting, on its way out to one. The
-    /// device starting it starts the sandbox's daemon; every link held to it only attaches.
+    /// The session `key` is starting in a sandbox: its computer still writes it, starting, on its way out to one.
     func startUnderWay(_ key: String) -> Bool {
         guard let summary = models.lazy.compactMap({ $0.summary(for: key) }).first else { return false }
         return !summary.isCopy && summary.lifecycle == .starting && summary.place?.moving == .out && summary.sandboxProvider != nil
@@ -159,21 +154,20 @@ extension Machines {
     @MainActor
     func reconcileSandboxes() {
         // A start of this device's whose session its home listed and lists no longer was given up on another device,
-        // which home took: its sign-in waits on no one. Only home ever lists the session; another computer's list, or
+        // which home took. Only home ever lists the session; another computer's list, or
         // home's before it names the session, says nothing of the start.
         for flow in starts where flow.outcome == .running {
             if let uid = flow.session, models.contains(where: { $0.leftTheList.contains(uid) }) { flow.cancel() }
         }
         for uid in sandboxesToDrop() { dropSandbox(session: uid) }
+        renewSignIns()
         for record in sandboxesToLink() {
             let uid = record.sessionID
             linking.insert(uid)
             Task {
                 defer { linking.remove(uid) }
                 guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid, sandboxID: record.id, record: record) else { return }
-                model.connection.startSandbox(record, client: client, wake: false, attachOnly: { [weak self] in
-                    self?.startUnderWay(uid) == true
-                })
+                model.connection.startSandbox(record, client: client, wake: false)
             }
         }
     }
@@ -195,7 +189,7 @@ extension Machines {
     // MARK: Sessions an agent started
 
     /// The sandboxes the card `requestID` asked for, one per child: this device makes each with its key, answers its row at
-    /// once and signs its agent in in the child's own timeline (C9), then the child starts with its brief. A row this device
+    /// once, shows its steps in the child's own timeline (C9), and starts the child with its brief. A row this device
     /// cannot make is answered in words so the agent's call does not wait.
     @MainActor
     func begin(_ children: [StartedChild], of requestID: String, from model: AppModel) {
@@ -216,7 +210,6 @@ extension Machines {
                     client: { try await Machines.providerClient(provider) },
                     home: { try await model.connection.move($0) },
                     job: .child(child, requestID: requestID, say: { try await model.connection.send($0) }),
-                    link: { SandboxDaemonLink(client: $0) },
                     open: { [weak self] record, client in
                         try await self?.openStarted(
                             record, client: client, folder: child.cwd, agent: agent, message: row.brief, model: row.model,
@@ -239,7 +232,7 @@ extension Machines {
             message: "",
             doing: .init(
                 client: { try await Machines.providerClient(record.provider) },
-                home: { try await home.connection.move($0) }, job: .moveHome(record), link: { SandboxDaemonLink(client: $0) },
+                home: { try await home.connection.move($0) }, job: .moveHome(record),
                 open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
         flows[uid] = flow
         Task {
@@ -265,7 +258,7 @@ extension Array {
                     ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
         }
 
-        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|again|folded|failed|start` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
+        /// `-CC_SANDBOX_MOVE configuring|sending|home|folded|failed|start` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
         /// shown at that point of a move, or (`start`) of this device's start of it, for the renders; nothing is made.
         func applyFixtureMove() {
             let defaults = UserDefaults.standard
@@ -273,24 +266,17 @@ extension Array {
             else { return }
             let record = SandboxRecord(provider: .e2b, id: "fixture", size: SandboxSize(), sessionID: key, home: "lumen5090", secret: "")
             let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4]
-            let claude = SandboxSignInState(
-                agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
-            let codex = SandboxSignInState(
-                agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "AB12-CD34",
-                secondsLeft: 899)
             let out = SandboxFlow.Job.moveOut(session: key)
             if state == "start" {
-                starts = [.fixture(step: .signingIn, signIn: claude, took: took, session: key)]
+                starts = [.fixture(step: .configuring, took: took, session: key)]
                 return
             }
             flows[key] = switch state {
-            case "codex": .fixture(agent: .codex, step: .signingIn, signIn: codex, job: out, took: took)
-            case "sending": .fixture(step: .sending, email: "fm@example.test", job: out, took: took)
+            case "sending": .fixture(step: .sending, job: out, took: took)
             case "home": .fixture(step: .sending, job: .moveHome(record))
-            case "again": .fixture(step: .signingIn, signIn: claude, job: .signInAgain(record))
             case "folded": .fixture(step: .opening, outcome: .opened(session: key), job: out)
             case "failed": .fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: out)
-            default: .fixture(step: .signingIn, signIn: claude, job: out, took: took)
+            default: .fixture(step: .configuring, job: out, took: took)
             }
         }
     }

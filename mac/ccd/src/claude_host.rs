@@ -19905,12 +19905,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// **A sandbox's Claude Code running on a token it was given takes the next one by starting again**, once its turn is
+    /// over: it reads its token only as it starts. The same token again leaves it running. Must-fail: never stopped.
+    #[tokio::test]
+    async fn a_new_token_stops_the_sandboxs_claude_once_it_is_quiet() {
+        if crate::ran_alone(
+            "claude_host::tests::a_new_token_stops_the_sandboxs_claude_once_it_is_quiet",
+        ) {
+            return;
+        }
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let daemon = &rig.daemon;
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: played.uid.clone(),
+                secret: "secret".into()
+            })
+            .is_ok());
+        let take = |token: &str| {
+            let token = protocol::secret::Redacted::from(token.to_owned());
+            async move { crate::sandbox_signin::take(daemon, &AgentKind::Claude, &token).await }
+        };
+        for token in ["sk-ant-oat01-one", "sk-ant-oat01-one"] {
+            take(token).await.unwrap();
+            assert_eq!(host_hears(&mut played).await, None, "it runs on");
+        }
+        crate::sandbox_signin::refused(daemon, AgentKind::Claude, "401".into()).await;
+        assert!(take("sk-ant-oat01-one").await.is_err(), "refused with it");
+        take("sk-ant-oat01-two").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), host_stops(played, 6))
+            .await
+            .expect("it is stopped");
+    }
+
     /// **A session stopped as idle and then moved to a sandbox is listed as one moved while its agent ran**: live there,
     /// so a device that has only home's list offers the way home.
     #[tokio::test]
     async fn an_idle_stopped_session_that_moved_to_a_sandbox_is_listed_live() {
         let _env = crate::ProcessEnvRead::take();
         let (rig, played) = idle_run().await;
+        crate::sandbox_signin::signed_in(&rig.daemon.store, &AgentKind::Claude);
         let (uid, t) = (played.uid.clone(), std::time::Instant::now());
         rig.daemon.stop_idle_runs(t).await;
         tokio::join!(

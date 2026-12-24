@@ -1,7 +1,7 @@
 import XCTest
 
 extension RenderCatalog {
-    /// A session in a sandbox that is paused, at its provider's cap or has its agent's sign-in refused, and its Remove card. A
+    /// A session in a sandbox that is paused, at its provider's cap or whose agent's sign-in ran out, and its Remove card. A
     /// pass of these alone is `testRendersSandboxStatesAtLarge`.
     static let sandboxStates: [RenderScenario] = {
         // Each session titled, as one in a sandbox always is: it began with a message.
@@ -49,40 +49,11 @@ extension RenderCatalog {
                 XCTAssertFalse(app.buttons["session-standing-resume"].isEnabled, "nothing wakes at the cap")
             },
             RenderScenario(
-                name: "sandbox-state-sign-in", purpose: "A session whose agent's sandbox sign-in was refused: Sign In Again",
-                arguments: standing("sign-in")
+                name: "sandbox-state-sign-in", purpose: "A session whose agent's sign-in ran out with its computer off: what to do",
+                arguments: standing("home-off")
             ) { app, driver in
-                try driver.requireExists(app.buttons["session-standing-sign-in"], "Sign In Again")
-            },
-            RenderScenario(
-                name: "sandbox-state-sign-in-again", purpose: "Sign In Again under way in the session: Claude's link and a code box",
-                arguments: standing("sign-in") + ["-CC_SANDBOX_MOVE", "again", "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
-            ) { app, driver in
-                try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
-            },
-            RenderScenario(
-                name: "sandbox-state-start-sign-in",
-                purpose: "A session another device is starting in E2B, at its agent's sign-in: the step here, Claude's link and a code box",
-                // Home lists the start with nothing recorded yet: `timeline`'s first session, which holds no card.
-                arguments: ["-CC_FIXTURE", "timeline", "-CC_SANDBOX_STANDING", "start-sign-in", "-CC_SANDBOX_STANDING_SESSION", "fx-1",
-                            "-CC_DEEPLINK", "codeconnect://session/fx-1"]
-            ) { app, driver in
-                try driver.requireExists(driver.text(containing: "Signing in to Claude", in: app), "the step")
-                let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
-                try driver.requireExists(driver.text(containing: "Starting in E2B. You can reply", in: app), "the reply waits for the start")
-                XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
-                XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
-                // Nothing warns before anything is typed: the box's placeholder says what it wants.
-                let said = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Paste the code"))
-                XCTAssertFalse(
-                    said.allElementsBoundByIndex.contains { $0.frame.minY > field.frame.maxY }, "no warning under Sign In")
-                // Cancel and Sign In stand as Deny and Allow do: one height, one line, the width shared.
-                let cancel = app.buttons["sandbox-start-cancel"], signIn = app.buttons["sandbox-start-sign-in"]
-                try driver.requireExists(signIn, "Sign In")
-                XCTAssertEqual(cancel.frame.minY, signIn.frame.minY, "Cancel and Sign In on one line")
-                XCTAssertEqual(cancel.frame.height, signIn.frame.height, "Cancel and Sign In one height")
-                XCTAssertEqual(cancel.frame.width, signIn.frame.width, accuracy: 1, "Cancel and Sign In share the width")
-                XCTAssertFalse(signIn.isEnabled, "Sign In waits for a code")
+                try driver.requireExists(driver.text(containing: "sign-in ran out", in: app), "what happened")
+                try driver.requireExists(driver.text(containing: "Turn on lumen5090", in: app), "what to do")
             },
             RenderScenario(
                 name: "sandbox-state-waking", purpose: "A sandbox being woken: Resuming, off", arguments: standing("waking")

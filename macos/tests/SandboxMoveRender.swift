@@ -80,19 +80,10 @@ struct SandboxMoveRender {
         try write(stashCard, "move-home-card-stash", in: out)
 
         let asked = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 16, minute: 31))!
-        // Each step done with the time it took, the sign-in's the person's own.
-        let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4, .signingIn: 38]
+        let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4]
         let column = CGSize(width: Theme.conversationColumn, height: 0)
-        let waiting = SandboxSignInState(
-            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
-        defaults.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        let signIn = snapshot(
-            rows(.fixture(step: .signingIn, signIn: waiting, job: .moveOut(session: "u"), asked: asked, took: took)),
-            size: column, wait: 0.5)
-        try write(signIn, "move-rows-sign-in", in: out)
-        defaults.removeObject(forKey: "CC_SANDBOX_CODE")
         let sending = snapshot(
-            rows(.fixture(step: .sending, email: "fm@example.test", job: .moveOut(session: "u"), asked: asked, took: took)),
+            rows(.fixture(step: .sending, job: .moveOut(session: "u"), asked: asked, took: took)),
             size: column, wait: 0.5)
         try write(sending, "move-rows-sending", in: out)
         try write(
@@ -111,19 +102,10 @@ struct SandboxMoveRender {
             size: column, wait: 0.5)
         try write(failed, "move-rows-failed", in: out)
 
-        // One Cancel on the rows, whatever the sign-in step shows.
+        // Cancel stands on the rows until home has the code.
         NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
-        let device = SandboxSignInState(
-            agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "ABCD-12345",
-            secondsLeft: 840)
-        for (name, signIn) in [
-            ("claude-code", waiting), ("codex-code", device),
-            ("expired", SandboxSignInState(agent: "codex", step: .expired, message: "The code ran out.")),
-            ("no-code-yet", SandboxSignInState(agent: "codex", step: .waiting)),
-        ] {
-            let flow = SandboxFlow.fixture(
-                agent: signIn.agent == "codex" ? .codex : .claude, step: .signingIn, signIn: signIn, job: .moveOut(session: "u"),
-                asked: asked)
+        for (step, drawn) in [(SandboxFlow.Step.configuring, 1), (.sending, 0)] {
+            let flow = SandboxFlow.fixture(step: step, job: .moveOut(session: "u"), asked: asked)
             let host = NSHostingView(rootView: rows(flow).environment(\.colorScheme, .dark))
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: column.width, height: 600), styleMask: .borderless, backing: .buffered,
@@ -131,15 +113,13 @@ struct SandboxMoveRender {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
-            let cancels = ToolCallMeasure.elements(in: host).keys.filter { ["session.move.cancel", "start.sandbox.cancel"].contains($0) }
-            if cancels.count != 1 { failures.append("\(name) draws \(cancels.count) Cancel: \(cancels.sorted())") }
-            if name == "codex-code" { try write(snapshot(rows(flow), size: column, wait: 0.5), "move-rows-codex", in: out) }
+            let cancels = ToolCallMeasure.elements(in: host).keys.filter { $0 == "session.move.cancel" }.count
+            if cancels != drawn { failures.append("\(step) draws \(cancels) Cancel, not \(drawn)") }
         }
 
-        // A stash is named on the card only when one is left; a working agent adds its row; a move home has no sign-in step.
+        // A stash is named on the card only when one is left; a working agent adds its row.
         if !differs(homeCard, stashCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("the stash is not named") }
         if !differs(outCard, workingCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a working agent adds no row") }
-        if !differs(signIn, sending, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("the sign-in step does not show") }
         if !differs(sending, homeward, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a move home reads as a move out") }
         // The rows read inside the column's 28 pt sides, where the timeline above them starts (C9).
         for (name, render) in [("the move's steps", sending), ("the folded line", folded), ("the failed line", failed)] {

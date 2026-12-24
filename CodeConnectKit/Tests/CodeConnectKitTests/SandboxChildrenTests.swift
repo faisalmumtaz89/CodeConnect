@@ -35,9 +35,10 @@ final class SandboxChildrenTests: XCTestCase {
     let child = StartedChild(index: 1, moveID: "m", sessionUID: "UID1", cwd: "/Users/me/code/app/.claude/worktrees/devices",
                              agent: "claude", place: "E2B", size: .object(["cpuCount": .int(4)]))
 
-    func children(_ log: Log, refuse: String? = nil, answers: [String: MoveState]) -> SandboxChildren {
+    func children(_ log: Log, refuse: String? = nil, starting: @escaping @Sendable () async throws -> Void = {},
+                  answers: [String: MoveState]) -> SandboxChildren {
         let records = SandboxMove.Records(save: { log.keep($0) }, remove: { log.drop($0) })
-        let move = SandboxMove(provider: .e2b, client: Provider(inner: .init(log: log), refuse: refuse), records: records) { message in
+        let move = SandboxMove(provider: .e2b, client: Provider(inner: .init(log: log, starting: starting), refuse: refuse), records: records) { message in
             let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as! [String: Any]
             let type = json["type"] as! String
             log.add("home " + type)
@@ -50,17 +51,16 @@ final class SandboxChildrenTests: XCTestCase {
         }
     }
 
-    /// **The row is answered once its sandbox exists, before anyone signs in, and the child starts only after the
-    /// move** (PB-13, SS2): the call at home waits for the first and never for the second. Must-fail: a row answered
-    /// after the sign-in, or a child started before home has the code, shows in the order of the steps.
+    /// **The row is answered once its sandbox exists, and the child starts only after the move** (PB-13, SS2): the call at
+    /// home waits for the first and never for the second. Must-fail: a row answered after the move, or a child started
+    /// before home has the code, shows in the order of the steps.
     func testARowIsAnsweredWhenItsSandboxExistsAndTheChildStartsAfterTheMove() async throws {
         let log = Log()
         _ = try await children(log, answers: ["claim_move": claimed, "run_move": MoveState(moveID: "m", stage: .moved)])
-            .begin(child, requestID: "start-1", homeName: "Mac",
-                   signIn: { _, _ in log.add("sign in") }, start: { record in log.add("start \(record.sessionID)") })
+            .begin(child, requestID: "start-1", homeName: "Mac", start: { record in log.add("start \(record.sessionID)") })
         let steps = log.steps.map { $0.hasPrefix("command ") ? "command" : $0 }
         XCTAssertEqual(steps, ["home claim_move", "make UID1 4/4096/10", "say child_sandbox start-1#1", "command",
-                               "start UID1 root=/Users/me/.codeconnect", "sign in", "home run_move", "start UID1"])
+                               "start UID1 root=/Users/me/.codeconnect", "home run_move", "start UID1"])
         XCTAssertEqual(log.kept["UID1"]?.size, SandboxSize(cpus: 4))
     }
 
@@ -70,23 +70,23 @@ final class SandboxChildrenTests: XCTestCase {
         do {
             _ = try await children(log, refuse: "Out of sandbox hours", answers: ["claim_move": claimed,
                                                                                "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .begin(child, requestID: "start-1", homeName: nil, signIn: { _, _ in }, start: { _ in log.add("started") })
+                .begin(child, requestID: "start-1", homeName: nil, start: { _ in log.add("started") })
             XCTFail("a refused sandbox began")
         } catch {}
         XCTAssertEqual(log.steps.filter { $0.hasPrefix("say") }, ["say child_sandbox start-1#1 Out of sandbox hours"])
         XCTAssertFalse(log.steps.contains("started"))
     }
 
-    /// **A sign-in the person cancels was answered made already and is not answered again** (PB-13): the move is given
-    /// up at home and the sandbox deleted, and nothing is said twice.
-    func testACancelledSignInAnswersNothingMore() async {
+    /// **A child cancelled once its sandbox exists was answered made already and is not answered again** (PB-13): the move
+    /// is given up at home and the sandbox deleted, and nothing is said twice.
+    func testACancelledChildAnswersNothingMore() async {
         struct Cancelled: Error {}
         let log = Log()
         do {
-            _ = try await children(log, answers: ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .begin(child, requestID: "start-1", homeName: nil, signIn: { _, _ in throw Cancelled() },
-                       start: { _ in log.add("started") })
-            XCTFail("a cancelled sign-in went on")
+            _ = try await children(log, starting: { throw Cancelled() },
+                                   answers: ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
+                .begin(child, requestID: "start-1", homeName: nil, start: { _ in log.add("started") })
+            XCTFail("a cancelled child went on")
         } catch is Cancelled {} catch { XCTFail("\(error)") }
         XCTAssertEqual(log.steps.filter { $0.hasPrefix("say") }, ["say child_sandbox start-1#1"])
         XCTAssertTrue(log.steps.contains("delete sbx-1"))
@@ -99,7 +99,7 @@ final class SandboxChildrenTests: XCTestCase {
         let other = StartedChild(index: 0, moveID: "m", sessionUID: "UID1", cwd: child.cwd, agent: "claude", place: "Daytona")
         do {
             _ = try await children(log, answers: ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .begin(other, requestID: "r", homeName: nil, signIn: { _, _ in }, start: { _ in })
+                .begin(other, requestID: "r", homeName: nil, start: { _ in })
             XCTFail("a row for Daytona was made on E2B")
         } catch {}
         XCTAssertEqual(log.steps.filter { $0.hasPrefix("make") }, [])

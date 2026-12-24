@@ -63,7 +63,7 @@ extension Machines {
                 let reply = try? await folder.connection.move(.workspaceControl(SandboxMove.newID(), uid, "forget")),
                 reply.stage == .home
             else { return .unknown }
-            return .workspaceHome
+            return .atHome
         }
         guard said.allSatisfy({ $0 == .atHome }) else { return .away }
         if let frozen {
@@ -71,6 +71,6 @@ extension Machines {
             guard reply?.stage == .released else { return .away }
             frozen.refreshFleet()
         }
-        return frozen != nil || record?.workspaceCWD != nil ? .workspaceHome : .atHome
+        return .atHome
     }
 }

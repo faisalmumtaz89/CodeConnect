@@ -23,6 +23,7 @@ final class SandboxRemoveTests: XCTestCase {
         var listFailure: Error?
         var wakeFailure: Error?
         var deleteFailure: Error?
+        var startFailure: Error?
         var project: SandboxProject?
         /// Another device records a sandbox for this session while this one is deleted.
         var replacement: (uid: String, sandbox: String)?
@@ -40,10 +41,12 @@ final class SandboxRemoveTests: XCTestCase {
         func pause(_ id: String) async throws {}
         func setTimer(_ box: ActiveSandbox) async throws {}
         func command(_ script: String, in box: ActiveSandbox) async throws -> String {
-            log.add(script.contains("auth logout") ? "sign out" : "command")
+            log.add("command")
             return ""
         }
-        func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {}
+        func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
+            if let startFailure { throw startFailure }
+        }
         func list() async throws -> [SandboxListing] {
             if let listFailure { throw listFailure }
             return rows
@@ -75,16 +78,16 @@ final class SandboxRemoveTests: XCTestCase {
 
     private let atHome = MoveState(moveID: "m", stage: .home)
 
-    /// **Remove deletes the sandbox before its home takes the session back, and forgets the record last.** An awake sandbox
-    /// is signed out first. Must-fail: a home told first keeps no session of a sandbox that could not be deleted.
-    func testRemoveSignsOutDeletesThenTellsHomeThenForgetsTheRecord() async throws {
+    /// **Remove deletes the sandbox before its home takes the session back, and forgets the record last.** Must-fail: a home
+    /// told first keeps no session of a sandbox that could not be deleted.
+    func testRemoveDeletesThenTellsHomeThenForgetsTheRecord() async throws {
         let log = Log()
         try await move(log, Provider(log: log), ["lose_move": atHome]).remove(record, moveID: "m")
-        XCTAssertEqual(log.steps, ["wake sbx-1", "sign out", "delete sbx-1", "home lose_move"])
+        XCTAssertEqual(log.steps, ["delete sbx-1", "home lose_move"])
         XCTAssertFalse(log.records.contains("UID1"))
     }
 
-    /// **A paused sandbox is never woken to be deleted.** Must-fail: signing out wakes it, which bills its provider's time.
+    /// **A paused sandbox is never woken to be deleted**, which would bill its provider's time.
     func testRemovingAPausedSandboxNeverWakesIt() async throws {
         let log = Log()
         var provider = Provider(log: log)
@@ -177,7 +180,7 @@ final class SandboxRemoveTests: XCTestCase {
         provider.rows = rows(["cc-A", "cc-B", "cc-C", "cc-D", "other"])
         let swept = try await cleanup(log, provider, ["A": .atHome, "B": .away, "C": .unknown]).sweep()
         XCTAssertEqual(swept.map(\.name), ["cc-A"])
-        XCTAssertEqual(log.steps, ["wake sbx-0", "sign out", "delete sbx-0"], "home is told nothing")
+        XCTAssertEqual(log.steps, ["delete sbx-0"], "home is told nothing")
     }
 
     /// **The sandbox of an agent on a computer has a name an app before 0.19.81 does not sweep**: that app reads the
@@ -190,7 +193,7 @@ final class SandboxRemoveTests: XCTestCase {
         let log = Log()
         var provider = Provider(log: log)
         provider.rows = rows([record.name])
-        let swept = try await cleanup(log, provider, ["A": .workspaceHome]).sweep()
+        let swept = try await cleanup(log, provider, ["A": .atHome]).sweep()
         XCTAssertEqual(swept.map(\.name), [record.name])
     }
 

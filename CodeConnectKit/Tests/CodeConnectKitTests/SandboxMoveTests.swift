@@ -17,6 +17,8 @@ final class SandboxMoveTests: XCTestCase {
 
     struct Provider: SandboxClient {
         let log: Log
+        /// What starting the sandbox's daemon waits for, or fails with.
+        var starting: @Sendable () async throws -> Void = {}
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
 
         var box: ActiveSandbox {
@@ -42,6 +44,7 @@ final class SandboxMoveTests: XCTestCase {
         }
         func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
             log.add("start \(sessionID) root=\(root ?? "none")")
+            try await starting()
         }
         func list() async throws -> [SandboxListing] {
             [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "running")]
@@ -53,9 +56,10 @@ final class SandboxMoveTests: XCTestCase {
     }
 
     /// A home that answers each move message with `answers`' state for its type, and logs what it was told.
-    func move(_ log: Log, _ answers: [String: MoveState], lost: Set<String> = []) -> SandboxMove {
+    func move(_ log: Log, _ answers: [String: MoveState], lost: Set<String> = [],
+              starting: @escaping @Sendable () async throws -> Void = {}) -> SandboxMove {
         let records = SandboxMove.Records(save: { log.keep($0) }, remove: { log.drop($0) })
-        return SandboxMove(provider: .e2b, client: Provider(log: log), records: records) { message in
+        return SandboxMove(provider: .e2b, client: Provider(log: log, starting: starting), records: records) { message in
             let data = try JSONEncoder().encode(message)
             let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
             let type = json["type"] as! String
@@ -94,52 +98,37 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertEqual(kept, made, "the record is kept before anything is sent")
     }
 
-    /// **The sign-in is a step of the move, after the sandbox's daemon starts and before home is handed the sandbox
-    /// (minor 96).** It is told the sandbox and its record. When it throws (Cancel, or the agent's refusal), the move is
-    /// given up at home, the sandbox is signed out and deleted, its record is dropped, and the person's error is what
-    /// comes back: on a start no sandbox is left, on a move out the session stays home. Must-fail: a step that runs after
-    /// `run_move`, or one whose failure leaves the sandbox, shows in the steps.
-    func testASignInThatFailsGivesUpTheMoveAndDeletesTheSandbox() async throws {
-        struct Cancelled: Error {}
+    /// **A sandbox whose daemon does not start gives up the move and is deleted**: the move is given up at home, the
+    /// record goes with the sandbox, and what stopped it is what comes back. Must-fail: a sandbox left at its provider,
+    /// billed, that no session names.
+    func testASandboxThatDoesNotStartGivesUpTheMoveAndIsDeleted() async throws {
+        struct Stopped: Error {}
         let log = Log()
-        let told = SignInTold()
         do {
-            _ = try await move(log, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m") { box, record in
-                    told.add("\(box.id) \(record.sessionID)")
-                    throw Cancelled()
-                }
-            XCTFail("a failed sign-in went on")
-        } catch is Cancelled {}
-        let steps = log.steps.map { $0.contains("auth logout") ? "sign out" : $0 }
-        XCTAssertEqual(steps.count, 7, "\(steps)")
-        XCTAssertEqual([steps[0], steps[1], steps[3], steps[4], steps[5], steps[6]],
+            _ = try await move(log, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)],
+                               starting: { throw Stopped() })
+                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m")
+            XCTFail("a move with no daemon went on")
+        } catch is Stopped {}
+        XCTAssertEqual(log.steps.filter { !$0.hasPrefix("command ") },
                        ["home claim_move", "make cc-UID1", "start UID1 root=/Users/me/.codeconnect", "home cancel_move",
-                        "sign out", "delete sbx-1"])
-        XCTAssertEqual(told.all, ["sbx-1 UID1"])
+                        "delete sbx-1"])
         XCTAssertNil(log.kept["UID1"], "the record is dropped with the sandbox")
-
-        let ok = Log()
-        _ = try await move(ok, ["claim_move": claimed, "run_move": MoveState(moveID: "m", stage: .moved)])
-            .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m") { _, _ in
-                ok.add("sign in")
-            }
-        XCTAssertEqual(Array(ok.steps.suffix(2)), ["sign in", "home run_move secret=64 https://8787-sbx-1.example"])
-        XCTAssertFalse(ok.steps.contains("delete sbx-1"))
     }
 
-    /// **A Cancel that is the task's own cancelling still gives up the move and deletes the sandbox (SI2).** The sign-in
-    /// step is waiting when its task is cancelled; every await in that task now fails, and the sandbox is deleted all
+    /// **A Cancel that is the task's own cancelling still gives up the move and deletes the sandbox (SI2).** The sandbox's
+    /// daemon is starting when the task is cancelled; every await in that task now fails, and the sandbox is deleted all
     /// the same. Must-fail: with the give-up in the cancelled task itself, the sandbox and its record are left.
     func testACancelledTaskStillGivesUpTheMoveAndDeletesTheSandbox() async {
         let log = Log()
-        let entered = expectation(description: "the sign-in step is waiting")
+        let entered = expectation(description: "the sandbox's daemon is starting")
         let task = Task {
-            try await move(log, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m") { _, _ in
-                    entered.fulfill()
-                    try await Task.sleep(for: .seconds(60))
-                }
+            try await move(log, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)],
+                           starting: {
+                               entered.fulfill()
+                               try await Task.sleep(for: .seconds(60))
+                           })
+                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m")
         }
         await fulfillment(of: [entered], timeout: 30)
         task.cancel()
@@ -147,13 +136,6 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertTrue(log.steps.contains("home cancel_move"), "\(log.steps)")
         XCTAssertTrue(log.steps.contains("delete sbx-1"), "\(log.steps)")
         XCTAssertNil(log.kept["UID1"])
-    }
-
-    final class SignInTold: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _all: [String] = []
-        var all: [String] { lock.withLock { _all } }
-        func add(_ line: String) { lock.withLock { _all.append(line) } }
     }
 
     /// **A refused claim makes no sandbox.** Another device's move holds the session: nothing is made.
@@ -201,16 +183,12 @@ final class SandboxMoveTests: XCTestCase {
             """#.utf8))
         let log = Log()
         try await move(log, ["claim_move": claimed, "run_move": back]).home(record, moveID: "m")
-        // Each delete comes after the sandbox's agents are signed out (minor 96).
-        let signOut = { (steps: [String]) in steps.map { $0.contains("auth logout") ? "sign out" : $0 } }
-        var steps = signOut(log.steps)
-        XCTAssertEqual(steps, ["home claim_move", "wake sbx-1", "home run_move secret=6 https://8787-sbx-1.example",
-                               "sign out", "delete sbx-1"])
+        XCTAssertEqual(log.steps, ["home claim_move", "wake sbx-1", "home run_move secret=6 https://8787-sbx-1.example",
+                                   "delete sbx-1"])
 
         let lost = Log()
         try await move(lost, ["claim_move": claimed, "get_move": back], lost: ["run_move"]).home(record, moveID: "m")
-        steps = signOut(lost.steps)
-        XCTAssertEqual(Array(steps.suffix(3)), ["home get_move", "sign out", "delete sbx-1"], "\(steps)")
+        XCTAssertEqual(lost.steps.suffix(2), ["home get_move", "delete sbx-1"], "\(lost.steps)")
 
         let short = Log()
         let held = MoveState(moveID: "m", stage: .claimed, reason: "the sandbox did not answer in time")
@@ -221,8 +199,7 @@ final class SandboxMoveTests: XCTestCase {
             XCTAssertEqual(error as? SandboxMove.Failure,
                            .stoppedShort(moveID: "m", reason: "the sandbox did not answer in time"))
         }
-        steps = short.steps
-        XCTAssertFalse(steps.contains("delete sbx-1"), "\(steps)")
+        XCTAssertFalse(short.steps.contains("delete sbx-1"), "\(short.steps)")
 
         let failedHome = Log()
         let failed = MoveState(moveID: "m", stage: .failed, reason: "Claude Code on Mac isn’t signed in. It stays in the sandbox.")
@@ -230,8 +207,7 @@ final class SandboxMoveTests: XCTestCase {
             try await move(failedHome, ["claim_move": claimed, "run_move": failed]).home(record, moveID: "m")
             XCTFail("a failed move home finished")
         } catch {}
-        steps = failedHome.steps
-        XCTAssertFalse(steps.contains("delete sbx-1"), "the session is still in its sandbox: \(steps)")
+        XCTAssertFalse(failedHome.steps.contains("delete sbx-1"), "the session is still in its sandbox: \(failedHome.steps)")
 
         let failedOut = Log()
         do {
@@ -239,14 +215,13 @@ final class SandboxMoveTests: XCTestCase {
                 .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: nil, moveID: "m")
             XCTFail("a failed move out finished")
         } catch {}
-        steps = failedOut.steps
-        XCTAssertEqual(steps.last, "delete sbx-1", "the session stayed home: \(steps)")
+        XCTAssertEqual(failedOut.steps.last, "delete sbx-1", "the session stayed home: \(failedOut.steps)")
         let kept = failedOut.kept["UID1"]
         XCTAssertNil(kept)
     }
 
     /// **A move out that stopped short is given up, not left holding.** Nobody runs it again: home's claim is cancelled and
-    /// the sandbox it made is signed out of and deleted, the session home. Must-fail: the claim stays, so the session reads
+    /// the sandbox it made is deleted, the session home. Must-fail: the claim stays, so the session reads
     /// "already moving", and a paid sandbox stays with no one to end it.
     func testAMoveOutThatStoppedShortIsGivenUp() async {
         let log = Log()

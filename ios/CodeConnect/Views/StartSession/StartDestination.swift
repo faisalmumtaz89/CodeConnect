@@ -177,29 +177,12 @@ struct SandboxStartingView: View {
 
 #if DEBUG
     extension SandboxFlow {
-        /// A start standing at a state the renders name: `claude` and `codex` at the sign-in step, `refused` (Claude's
-        /// code not accepted), `failed` (no sandbox made) and `making`.
+        /// A start standing at a state the renders name: `failed` (no sandbox made), `making` and `sending`.
         static func render(_ state: String) -> SandboxFlow {
-            let claude = URL(string: "https://claude.ai/oauth/authorize?x=1")!
             switch state {
-            case "codex":
-                return .fixture(
-                    agent: .codex, step: .signingIn,
-                    signIn: SandboxSignInState(
-                        agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!,
-                        userCode: "AB12-CD34", secondsLeft: 899))
-            case "refused":
-                return .fixture(
-                    step: .signingIn,
-                    signIn: SandboxSignInState(
-                        agent: "claude", step: .failed,
-                        message: "Couldn’t log in: That code wasn’t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt."))
-            case "failed":
-                return .fixture(step: .making, outcome: .failed("E2B refused its key."))
-            case "making":
-                return .fixture(step: .making)
-            default:
-                return .fixture(step: .signingIn, signIn: SandboxSignInState(agent: "claude", step: .waiting, link: claude, needsCode: true))
+            case "failed": .fixture(step: .making, outcome: .failed("E2B refused its key."))
+            case "making": .fixture(step: .making)
+            default: .fixture(step: .sending)
             }
         }
     }

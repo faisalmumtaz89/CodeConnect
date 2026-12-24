@@ -165,7 +165,7 @@ pub struct Daemon {
     /// a computer.
     pub(crate) sandbox: std::sync::OnceLock<crate::sandbox::Sandbox>,
     pub(crate) timer: std::sync::Mutex<crate::sandbox::Timer>,
-    /// The sandbox's agent sign-in, which every device sees ([`crate::sandbox_signin`]).
+    /// Where the sign-in of the sandbox's agent stands, which every device sees ([`crate::sandbox_signin`]).
     pub(crate) sign_in: crate::sandbox_signin::SignIn,
     /// What a message relaunches an engine Codex run with ([`crate::codex_host::relaunch`]),
     /// told by `main`: the state folder whose `runs/` holds the runs ccd starts (the one
@@ -23826,6 +23826,12 @@ mod tests {
         protocol::ws::ApprovalCard,
         tokio::sync::mpsc::UnboundedReceiver<protocol::ws::ServerMessage>,
     ) {
+        for agent in [
+            protocol::agent::AgentKind::Claude,
+            protocol::agent::AgentKind::Codex,
+        ] {
+            crate::sandbox_signin::signed_in(&daemon.store, &agent);
+        }
         let call = {
             let daemon = Arc::clone(daemon);
             tokio::spawn(async move {
@@ -24275,6 +24281,7 @@ mod tests {
     async fn a_started_session_and_a_parent_with_open_children_do_not_move_out() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = daemon_on(shared_store(), Config::default());
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         let (main_uid, child, main) = reporting_runs(&daemon).await;
         let claim = |uid: &str, id: &str| {
             let (daemon, uid, id) = (Arc::clone(&daemon), uid.to_string(), id.to_string());
@@ -24320,6 +24327,7 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         for (starter, moves) in [("removed", true), ("archived", true), ("stopped", false)] {
             let daemon = daemon_on(shared_store(), Config::default());
+            crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
             let (main_uid, child, main) = reporting_runs(&daemon).await;
             daemon
                 .store
@@ -24594,12 +24602,13 @@ mod tests {
     }
 
     /// What home lists for a session a device begins in an E2B sandbox, as an app reads it: once the start is claimed,
-    /// which holds while the sandbox is made, its agent signed in and the code sent; once home's record names the
+    /// which holds while the sandbox is made and the code sent; once home's record names the
     /// sandbox, before the move is over; and once a start's move has failed.
     #[cfg(unix)]
     async fn sandbox_start_wire() -> serde_json::Value {
         let _env = crate::ProcessEnvRead::take();
         let daemon = test_daemon();
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         let parent = std::env::temp_dir().join(format!(
             "ccd-sandbox-start-{}-{}",
             std::process::id(),
@@ -24643,6 +24652,7 @@ mod tests {
         let flipped = listed_with_fixed_values(&daemon, &uid, &cwd).await;
         // Another start of the same folder whose move failed: home keeps its row.
         let again = test_daemon();
+        crate::sandbox_signin::signed_in(&again.store, &protocol::agent::AgentKind::Claude);
         let claimed_again = crate::moves::claim(
             &again,
             "m-start",
@@ -24684,6 +24694,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&folder).unwrap();
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMS1A1";
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         hosted_run(&daemon, uid, folder.to_str().unwrap());
         let claimed = crate::moves::claim(
             &daemon,
@@ -24729,6 +24740,7 @@ mod tests {
     async fn a_start_in_a_sandbox_whose_move_is_over_reads_ended() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = test_daemon();
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         let parent = std::env::temp_dir().join(format!(
             "ccd-sandbox-over-{}-{}",
             std::process::id(),
@@ -24798,6 +24810,7 @@ mod tests {
     async fn a_start_that_moved_to_its_sandbox_reads_live_so_end_can_take_it_back() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = test_daemon();
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         let parent = std::env::temp_dir().join(format!(
             "ccd-sandbox-moved-{}-{}",
             std::process::id(),
@@ -24880,6 +24893,7 @@ mod tests {
     async fn a_cancel_while_a_start_is_sending_is_refused_and_the_move_goes_on() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = test_daemon();
+        crate::sandbox_signin::signed_in(&daemon.store, &protocol::agent::AgentKind::Claude);
         let parent = std::env::temp_dir().join(format!(
             "ccd-sandbox-sending-{}-{}",
             std::process::id(),

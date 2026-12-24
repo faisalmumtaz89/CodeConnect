@@ -3,9 +3,8 @@ import Foundation
 /// Removing a session that is in a sandbox: the sandbox goes with what only it holds, and its home keeps no session.
 extension SandboxMove {
     /// Delete the sandbox `record` names, have its session's home take the session back as it left, and forget the record,
-    /// in that order, so a removal that stops part way is asked again. A sandbox that is awake is signed out first; a
-    /// paused one is never woken for it. One the provider no longer has is deleted already; any other failure throws in its
-    /// cause's words and keeps the session, its sandbox and the record.
+    /// in that order, so a removal that stops part way is asked again. One the provider no longer has is deleted already;
+    /// any other failure throws in its cause's words and keeps the session, its sandbox and the record.
     public func remove(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
         if record.workspaceCWD != nil {
             let frozen = moveID == Self.homeID(record.sessionID)
@@ -13,10 +12,7 @@ extension SandboxMove {
             guard stopped.stage == (frozen ? .released : .frozen) else { throw Failure.refused(stopped.reason ?? FleetWords.refusedPlainly) }
         }
         do {
-            let listed = try await existing(record)
-            if record.workspaceCWD == nil && !provider.paused(listed.state) {
-                signedOut(await SandboxSignOut.run(client: client, id: record.id, box: nil))
-            }
+            _ = try await existing(record)
             try await client.delete(record.id)
         } catch {
             if case SandboxError.gone = gone(error) {} else { throw error }
@@ -51,11 +47,10 @@ extension Machines {
         return SandboxSessionWords.offline(home.machineName ?? "your computer")
     }
 
-    /// Whether removing `row` gives up a start another device began, whose claim home still holds: no sign-in of it is
-    /// under way on this device, whose Cancel stands beside it, no flow of this device's makes it (a child an agent
-    /// started), and no start of this device's that may be it yet.
+    /// Whether removing `row` gives up a start another device began, whose claim home still holds: no flow of this
+    /// device's makes it (a child an agent started), and no start of this device's that may be it yet.
     func canRemoveStart(_ row: FleetRow) -> Bool {
-        startsElsewhere(row.id) && startSignIn(session: row.id) == nil && flows[row.id]?.outcome != .running
+        startsElsewhere(row.id) && flows[row.id]?.outcome != .running
             && !starts.contains { $0.outcome == .running && $0.session == nil }
     }
 
@@ -144,7 +139,7 @@ extension Machines {
     }
 
     /// Its home gives `row`'s move up, which removes a session that was starting, and the sandbox made for a move out is
-    /// signed out and deleted when this device holds its record and the provider answers, as a Cancel on its sign-in does.
+    /// deleted when this device holds its record and the provider answers.
     /// Throws, in home's words, when home did not give it up.
     private func giveUpMove(
         of row: FleetRow, from home: AppModel, record: (String) -> SandboxRecord?,

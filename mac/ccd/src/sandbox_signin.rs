@@ -1,186 +1,287 @@
-//! A sandbox's agent signs in with its own flow (minor 96), approved by the person in their own browser.
+//! A sandbox's agent runs on its session's account at home (minor 102): home keeps the login and gives the sandbox only
+//! what its agent needs, as the session goes there ([`give`]) and again when a device that reaches both asks.
 //!
-//! The sign-in belongs to the daemon, not to a connection: its process and its stdin outlive every reconnect, every
-//! device is told where it stands ([`SignIn::subscribe`]), and one at a time goes. Claude's `auth login` runs over
-//! pipes; the one `code#state` line the person brings back is written to its waiting prompt and is never kept, logged
-//! or filed. Codex's device code runs over its app-server (`account/login/start`), which needs nothing brought back.
-//! The credential lands only on the sandbox's disk, where the agent keeps it, and goes with the sandbox. A sign-in
-//! going counts as a turn waiting on the person ([`crate::sandbox::Timer::signing_in`]).
+//! Codex's is its login file with the token that renews it left blank: home alone renews the login, so no copy of it can
+//! spend that token. It works for ten days. Claude Code's is the token for a year that the person allowed for sandboxes
+//! ([`crate::accounts::sandboxes`]), which it reads from its environment as it starts.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use protocol::agent::AgentKind;
 use protocol::secret::Redacted;
-use protocol::ws::{SandboxSignInState, ServerMessage, SignInStep};
+use protocol::ws::{ClientMessage, MoveStage, SandboxSignInState, ServerMessage, SignInStep};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::unix::pipe;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::watch;
 
+use crate::accounts::AccountEnv;
+use crate::sandbox_link::Link;
 use crate::state::Daemon;
 
-/// How long the agent's own sign-in status may take to answer.
-const STATUS_WAIT: Duration = Duration::from_secs(10);
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Codex's device code lives fifteen minutes.
-const CODEX_CODE_LIFE: Duration = Duration::from_secs(15 * 60);
+/// How long the sandbox may take to answer.
+const GIVE_WAIT: Duration = Duration::from_secs(30);
 
-#[derive(Default)]
-pub(crate) struct SignIn {
-    shown: watch::Sender<Option<Shown>>,
-    running: Mutex<Option<Running>>,
+/// Where the sign-in of a sandbox's agent stands, as every device is told it.
+pub(crate) type SignIn = watch::Sender<Option<SandboxSignInState>>;
+
+/// Renewals of a login go one at a time: each spends the token the last one left.
+static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Why an account gives a sandbox nothing: the Claude account the person has yet to allow there, or the words.
+#[derive(Debug)]
+pub(crate) enum Denied {
+    Allow(String),
+    Signed(String),
 }
 
-/// What every device is shown, and when its code runs out.
-#[derive(Clone)]
-pub(crate) struct Shown {
-    state: SandboxSignInState,
-    ends: Option<Instant>,
-}
+impl std::error::Error for Denied {}
 
-/// The sign-in going: where a code is delivered and how it is ended.
-struct Running {
-    code: mpsc::Sender<Redacted>,
-    cancel: oneshot::Sender<()>,
-}
-
-impl Shown {
-    pub(crate) fn message(&self) -> ServerMessage {
-        let mut state = self.state.clone();
-        state.seconds_left = self
-            .ends
-            .map(|ends| ends.saturating_duration_since(Instant::now()).as_secs());
-        ServerMessage::SandboxSignIn(state)
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Denied::Allow(_) => f.write_str(
+                "Claude Code isn’t allowed in sandboxes yet. Allow it in Settings › Accounts.",
+            ),
+            Denied::Signed(why) => f.write_str(why),
+        }
     }
 }
 
-fn state(agent: &AgentKind, step: SignInStep) -> SandboxSignInState {
-    SandboxSignInState {
+fn signed_out(agent: &AgentKind) -> Denied {
+    Denied::Signed(format!(
+        "{} isn’t signed in on {}.",
+        agent.display_name(),
+        crate::start_session::this_computer()
+    ))
+}
+
+/// Write `secret` at `path` whole or not at all, for this user alone.
+pub(crate) fn keep(path: &Path, secret: &str) -> std::io::Result<()> {
+    let folder = path.parent().expect("a file's folder");
+    protocol::fsperm::private_dir(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(secret.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
+}
+
+/// The account the session `uid`'s agent signs in with: its own while that is still here, else the active one.
+pub(crate) fn account_of(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<AccountEnv> {
+    let account = daemon
+        .store
+        .switch_destination(uid, agent.as_str())?
+        .ok_or_else(|| signed_out(agent))?;
+    AccountEnv::for_account(&protocol::root_dir(), &account)?
+        .ok_or_else(|| signed_out(agent).into())
+}
+
+/// Whether `account` has something to give a sandbox, asked before one is made.
+pub(crate) fn ready(agent: &AgentKind, account: &AccountEnv) -> Result<(), Denied> {
+    match agent {
+        AgentKind::Claude => crate::accounts::sandboxes::token(account.id())
+            .map(|_| ())
+            .ok_or_else(|| Denied::Allow(account.id().to_string())),
+        _ => codex_login(account)
+            .map(|_| ())
+            .ok_or_else(|| signed_out(agent)),
+    }
+}
+
+/// The login Codex keeps in `account`'s home, while it can still be renewed.
+fn codex_login(account: &AccountEnv) -> Option<Value> {
+    protocol::fsperm::private_json(&account.folder().join("auth.json"))
+        .ok()
+        .filter(|login| {
+            login["tokens"]["refresh_token"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty())
+        })
+}
+
+/// Whether Codex's `login` is more than a day old, by its own date.
+fn stale(login: &Value) -> bool {
+    login["last_refresh"]
+        .as_str()
+        .and_then(protocol::time::unix_ms_from_rfc3339)
+        .is_none_or(|at| protocol::time::now_unix_ms() - at > DAY_MS)
+}
+
+/// What `account` gives a sandbox. `refused`: the agent there was refused with the last it was given, so a login is
+/// renewed whatever its age, and Claude Code's token goes.
+async fn credential(
+    daemon: &Arc<Daemon>,
+    agent: &AgentKind,
+    account: &AccountEnv,
+    refused: bool,
+) -> Result<Redacted> {
+    if *agent == AgentKind::Claude {
+        if refused {
+            crate::accounts::sandboxes::forget(account.id());
+            crate::start_session::push_accounts(daemon).await;
+        }
+        ready(agent, account)?;
+        return crate::accounts::sandboxes::token(account.id()).context("the token");
+    }
+    let _one = RENEWING.lock().await;
+    let mut login = codex_login(account).ok_or_else(|| signed_out(agent))?;
+    if refused || stale(&login) {
+        let environment = crate::start_session::phone_environment();
+        let configured = daemon.config.agent_bin(agent);
+        let codex = crate::start_session::codex_probe(&environment, configured)
+            .await
+            .map_err(|(_, detail)| Denied::Signed(detail))?;
+        crate::accounts::read_facts(&environment, account, &codex.path, None, true).await;
+        login = codex_login(account).ok_or_else(|| signed_out(agent))?;
+    }
+    let tokens = &login["tokens"];
+    Ok(json!({
+        "auth_mode": login["auth_mode"],
+        "OPENAI_API_KEY": null,
+        "tokens": {
+            "id_token": tokens["id_token"],
+            "access_token": tokens["access_token"],
+            "refresh_token": "",
+            "account_id": tokens["account_id"],
+        },
+        "last_refresh": login["last_refresh"],
+    })
+    .to_string()
+    .into())
+}
+
+/// Give the sandbox on `link` what the session `uid`'s agent signs in with. One it was refused with is replaced once.
+pub(crate) async fn give(
+    daemon: &Arc<Daemon>,
+    link: &mut Link,
+    uid: &str,
+    move_id: &str,
+    agent: &AgentKind,
+) -> Result<()> {
+    let account = account_of(daemon, uid, agent)?;
+    for refused in [false, true] {
+        let message = ClientMessage::SandboxCredential {
+            move_id: move_id.into(),
+            agent: agent.clone(),
+            credential: credential(daemon, agent, &account, refused).await?,
+        };
+        if let ServerMessage::MoveState {
+            stage: MoveStage::Active,
+            ..
+        } = link.ask(move_id, &message, GIVE_WAIT).await?
+        {
+            crate::log_info!("{uid}: gave its sandbox {}'s sign-in", agent.as_str());
+            return Ok(());
+        }
+    }
+    Err(signed_out(agent).into())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sandbox
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Where the sandbox keeps what home gave it for `agent`: Codex's own login file, or Claude Code's token.
+fn kept_at(agent: &AgentKind) -> Option<PathBuf> {
+    match agent {
+        AgentKind::Claude => Some(protocol::root_dir().join("claude-token")),
+        AgentKind::Codex => {
+            let environment = crate::start_session::phone_environment();
+            crate::agent_record::agent_home(agent, None, &environment)
+                .map(|home| home.join("auth.json"))
+        }
+        _ => None,
+    }
+}
+
+/// Claude Code's token in a sandbox, for its environment. A computer has none.
+pub(crate) fn claude_token() -> Option<String> {
+    std::fs::read_to_string(protocol::root_dir().join("claude-token")).ok()
+}
+
+/// Whose `credential` is, and the token the provider reads from it. Claude Code's token names no account, and one that
+/// runs takes no other, so each is its own.
+fn account_and_token(agent: &AgentKind, credential: &str) -> (String, String) {
+    if *agent == AgentKind::Claude {
+        return (credential.into(), credential.into());
+    }
+    let login: Value = serde_json::from_str(credential).unwrap_or_default();
+    let part = |name: &str| login["tokens"][name].as_str().unwrap_or_default().into();
+    (part("account_id"), part("access_token"))
+}
+
+/// Keep what home gave this sandbox for `agent`, unless it is what the agent was refused with. An agent running on
+/// another account is stopped once its turn has ended; the next message starts it on this one.
+pub(crate) async fn take(
+    daemon: &Arc<Daemon>,
+    agent: &AgentKind,
+    credential: &Redacted,
+) -> Result<()> {
+    let uid = daemon
+        .sandbox
+        .get()
+        .context("Only a sandbox takes a sign-in from home.")?
+        .session_uid
+        .clone();
+    let path = kept_at(agent).context("This agent cannot sign in here.")?;
+    let held = std::fs::read_to_string(&path)
+        .ok()
+        .map(|held| account_and_token(agent, &held));
+    let (account, token) = account_and_token(agent, credential.expose());
+    let expired = daemon
+        .sign_in
+        .borrow()
+        .as_ref()
+        .is_some_and(|state| state.step == SignInStep::Expired);
+    ensure!(
+        !expired || held.as_ref().is_none_or(|(_, last)| *last != token),
+        "The agent was refused with this sign-in."
+    );
+    keep(&path, credential.expose())?;
+    daemon.sign_in.send_replace(Some(SandboxSignInState {
         agent: agent.clone(),
-        step,
-        link: None,
-        user_code: None,
-        needs_code: false,
-        seconds_left: None,
-        email: None,
-        message: None,
-    }
-}
-
-impl SignIn {
-    /// A receiver whose first `changed` is the state now, if there is one, and then each change.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Option<Shown>> {
-        let mut seen = self.shown.subscribe();
-        seen.mark_changed();
-        seen
-    }
-
-    fn publish(&self, shown: SandboxSignInState, ends: Option<Instant>) {
-        self.shown.send_replace(Some(Shown { state: shown, ends }));
-    }
-
-    /// The code the person brought back, delivered only while a prompt waits for one.
-    pub(crate) fn submit(&self, code: Redacted) {
-        let running = self.running.lock().unwrap();
-        let waiting =
-            self.shown.borrow().as_ref().is_some_and(|shown| {
-                shown.state.step == SignInStep::Waiting && shown.state.needs_code
-            });
-        if let (true, Some(running)) = (waiting, running.as_ref()) {
-            let _ = running.code.try_send(code);
-        }
-    }
-
-    pub(crate) fn cancel(&self) {
-        if let Some(running) = self.running.lock().unwrap().take() {
-            let _ = running.cancel.send(());
-        }
-    }
-}
-
-/// The sign-in counts as a turn waiting on the person while it lives, on every way out.
-struct Signing<'a>(&'a Daemon);
-
-impl<'a> Signing<'a> {
-    fn begin(daemon: &'a Daemon) -> Self {
-        daemon.timer.lock().unwrap().signing_in(true);
-        Self(daemon)
-    }
-}
-
-impl Drop for Signing<'_> {
-    fn drop(&mut self) {
-        self.0.timer.lock().unwrap().signing_in(false);
-    }
-}
-
-enum Outcome {
-    SignedIn(Option<String>),
-    Failed(String),
-    Cancelled,
-}
-
-/// Start `agent`'s sign-in, or tell what it is signed in as when it already is and `again` does not ask for another.
-/// One sign-in goes at a time, and every device sees it.
-pub(crate) fn start(daemon: &Arc<Daemon>, agent: AgentKind, again: bool) {
-    let (code_tx, code_rx) = mpsc::channel(1);
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-    {
-        let mut running = daemon.sign_in.running.lock().unwrap();
-        if running.is_some() {
-            return;
-        }
-        *running = Some(Running {
-            code: code_tx,
-            cancel: cancel_tx,
+        step: SignInStep::SignedIn,
+    }));
+    if held.is_some_and(|(last, _)| last != account) {
+        let daemon = Arc::clone(daemon);
+        tokio::spawn(async move {
+            crate::moves::until_quiet(&daemon, &uid).await;
+            daemon.stop_through_link(&uid).await;
         });
     }
-    let daemon = Arc::clone(daemon);
-    tokio::spawn(async move {
-        go(&daemon, agent, again, code_rx, cancel_rx).await;
-        daemon.sign_in.running.lock().unwrap().take();
-    });
+    Ok(())
 }
 
-async fn go(
-    daemon: &Arc<Daemon>,
-    agent: AgentKind,
-    again: bool,
-    code: mpsc::Receiver<Redacted>,
-    cancel: oneshot::Receiver<()>,
-) {
-    let before = email_of(daemon, &agent).await;
-    let outcome = match (again, before.clone()) {
-        (false, Some(email)) => Outcome::SignedIn(Some(email)),
-        _ => {
-            let _signing = Signing::begin(daemon);
-            match agent {
-                AgentKind::Claude => claude_flow(daemon, code, cancel).await,
-                AgentKind::Codex => codex_flow(daemon, cancel).await,
-                _ => Outcome::Failed("This agent cannot sign in here.".into()),
-            }
+/// A receiver whose first `changed` is where the sign-in stands now, if anything is to be said, and then each change. A
+/// Codex login more than a day old is due: home has a newer one.
+pub(crate) fn subscribe(daemon: &Daemon) -> watch::Receiver<Option<SandboxSignInState>> {
+    let old = kept_at(&AgentKind::Codex)
+        .and_then(|path| protocol::fsperm::private_json(&path).ok())
+        .is_some_and(|login| stale(&login));
+    daemon.sign_in.send_if_modified(|state| {
+        let due = old
+            && state
+                .as_ref()
+                .is_none_or(|state| state.step == SignInStep::SignedIn);
+        if due {
+            *state = Some(SandboxSignInState {
+                agent: AgentKind::Codex,
+                step: SignInStep::Due,
+            });
         }
-    };
-    let mut shown = state(&agent, SignInStep::Failed);
-    match outcome {
-        Outcome::SignedIn(email) => {
-            shown.step = SignInStep::SignedIn;
-            shown.email = email.clone();
-            // Claude re-reads its file and Codex reloads it on a 401, but Codex holds on to an account it was
-            // signed in to: an agent running on another account than the one approved is restarted (gate G6).
-            if again && email != before {
-                if let Some(sandbox) = daemon.sandbox.get() {
-                    daemon.stop_through_link(&sandbox.session_uid).await;
-                }
-            }
-        }
-        Outcome::Failed(message) => shown.message = Some(message),
-        Outcome::Cancelled => shown.step = SignInStep::Cancelled,
-    }
-    crate::log_info!("sandbox sign-in of {}: {:?}", agent.as_str(), shown.step);
-    daemon.sign_in.publish(shown, None);
+        due
+    });
+    let mut seen = daemon.sign_in.subscribe();
+    seen.mark_changed();
+    seen
 }
 
 /// What Claude Code's `assistant` message says when the sign-in it holds was refused (`error: authentication_failed`,
@@ -210,34 +311,32 @@ pub(crate) fn codex_refused(error: &Value) -> Option<String> {
     })
 }
 
-/// The sandbox's agent was refused its sign-in (a 401, or the sign-in's end date): the sign-in step comes back with
-/// the agent's words, and the session says so in its timeline. Said once for each refusal: a sign-in going, or the
-/// refusal already told, says it no more (C14).
+/// The sandbox's agent was refused its sign-in (a 401, or its end date): every device is told, and the session says so
+/// in its timeline. Said once until home gives a new one.
 pub(crate) async fn refused(daemon: &Arc<Daemon>, agent: AgentKind, words: String) {
     let Some(sandbox) = daemon.sandbox.get() else {
         return;
     };
-    if daemon.sign_in.running.lock().unwrap().is_some()
-        || daemon
-            .sign_in
-            .shown
-            .borrow()
-            .as_ref()
-            .is_some_and(|shown| shown.state.step == SignInStep::Expired)
-    {
+    let expired = Some(SandboxSignInState {
+        agent: agent.clone(),
+        step: SignInStep::Expired,
+    });
+    let told = daemon.sign_in.send_if_modified(|state| {
+        let new = *state != expired;
+        *state = expired.clone();
+        new
+    });
+    if !told {
         return;
     }
     crate::log_info!("sandbox sign-in of {} was refused", agent.as_str());
-    let mut expired = state(&agent, SignInStep::Expired);
-    expired.message = Some(words.clone());
-    daemon.sign_in.publish(expired, None);
     use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
     let uid = &sandbox.session_uid;
     if let Ok(Some(row)) = daemon.db.get_session(uid.clone()).await {
         let event = PendingEvent::new(
             &SessionKey::new(uid, &row.session_id),
             EventKind::Notification,
-            json!({"notification_type": "sandbox_sign_in", "message": format!("Sign in again to continue. {words}")}),
+            json!({"notification_type": "sandbox_sign_in", "message": words}),
             Source::Daemon,
         );
         if let Err(err) = daemon.ingest(event).await {
@@ -246,416 +345,27 @@ pub(crate) async fn refused(daemon: &Arc<Daemon>, agent: AgentKind, words: Strin
     }
 }
 
-/// The account `agent` is signed in as, from its own word; `None` when signed out or it did not answer.
-async fn email_of(daemon: &Daemon, agent: &AgentKind) -> Option<String> {
-    let asked = async {
-        match agent {
-            AgentKind::Claude => {
-                let environment = crate::start_session::phone_environment();
-                let claude = claude_in(daemon, &environment).await?;
-                let args = [claude.as_os_str(), "auth".as_ref(), "status".as_ref()];
-                let mut command =
-                    crate::start_session::account_command(&environment, None, &args).await;
-                command.current_dir(protocol::home_dir());
-                let output = crate::spawn::output(&mut command).await.ok()?;
-                let said: Value = serde_json::from_slice(&output.stdout).ok()?;
-                (said["loggedIn"] == true).then(|| said["email"].as_str().map(str::to_string))?
-            }
-            AgentKind::Codex => {
-                let mut server = CodexServer::start(daemon).await.ok()?;
-                let read = server
-                    .ask("account/read", json!({"refreshToken": false}))
-                    .await;
-                server.end().await;
-                read.ok()?["account"]["email"].as_str().map(str::to_string)
-            }
-            _ => None,
-        }
-    };
-    tokio::time::timeout(STATUS_WAIT, asked)
-        .await
-        .ok()
-        .flatten()
-}
-
-async fn claude_in(
-    daemon: &Daemon,
-    environment: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
-) -> Option<std::path::PathBuf> {
-    let login_path = crate::start_session::login_shell_path(environment).await;
-    crate::start_session::claude_path_in(
-        environment,
-        daemon.config.agent_bin(&AgentKind::Claude),
-        login_path.as_deref(),
-    )
-}
-
-/// `claude auth login` over pipes, its stdin held open until the person's code comes or the sign-in ends.
-async fn claude_flow(
-    daemon: &Arc<Daemon>,
-    mut code: mpsc::Receiver<Redacted>,
-    mut cancel: oneshot::Receiver<()>,
-) -> Outcome {
-    let environment = crate::start_session::phone_environment();
-    let Some(claude) = claude_in(daemon, &environment).await else {
-        return Outcome::Failed("Claude Code is not installed here.".into());
-    };
-    let args = [
-        claude.as_os_str(),
-        "auth".as_ref(),
-        "login".as_ref(),
-        "--claudeai".as_ref(),
-    ];
-    let mut command = crate::start_session::login_shell_command(&environment, None, &args);
-    command.current_dir(protocol::home_dir()).kill_on_drop(true);
-    let started = crate::spawn::spawn_login(command)
-        .map_err(anyhow::Error::from)
-        .and_then(|(out, input, child)| {
-            Ok((
-                pipe::Receiver::from_owned_fd(out)?,
-                pipe::Sender::from_owned_fd(input)?,
-                child,
-            ))
-        });
-    let (mut output, mut input, mut child) = match started {
-        Ok(started) => started,
-        Err(err) => return Outcome::Failed(format!("Claude Code did not start: {err:#}")),
-    };
-    let mut said = Vec::new();
-    let mut link: Option<String> = None;
-    let mut buf = [0u8; 4096];
-    let mut eof = false;
-    let mut status = None;
-    let outcome = loop {
-        tokio::select! {
-            _ = &mut cancel => break Outcome::Cancelled,
-            read = output.read(&mut buf), if !eof => {
-                match read {
-                    Ok(n) if n > 0 => said.extend_from_slice(&buf[..n]),
-                    _ => eof = true,
-                }
-                said.drain(..said.len().saturating_sub(32768));
-                if link.is_none() {
-                    let text = crate::accounts::plain(&said);
-                    if let Some((url, _, _)) = crate::accounts::handoff("claude", &text) {
-                        let mut waiting = state(&AgentKind::Claude, SignInStep::Waiting);
-                        waiting.link = Some(Redacted::from(url.clone()));
-                        waiting.needs_code = true;
-                        daemon.sign_in.publish(waiting, None);
-                        link = Some(url);
-                    }
-                }
-            }
-            ended = child.wait(), if status.is_none() => status = ended.ok(),
-            brought = code.recv(), if link.is_some() && status.is_none() => {
-                let Some(brought) = brought else { break Outcome::Cancelled };
-                let link = link.as_deref().unwrap_or_default();
-                let problem = if brought.expose().contains('#') {
-                    crate::accounts::validate_response("claude", link, brought.expose()).err().map(|err| err.to_string())
-                } else {
-                    Some("That doesn't look like the full code. Copy all of it, including the # in the middle.".to_string())
-                };
-                if let Some(problem) = problem {
-                    let mut waiting = state(&AgentKind::Claude, SignInStep::Waiting);
-                    waiting.link = Some(Redacted::from(link.to_string()));
-                    waiting.needs_code = true;
-                    waiting.message = Some(problem);
-                    daemon.sign_in.publish(waiting, None);
-                    continue;
-                }
-                let mut line = brought.expose().as_bytes().to_vec();
-                line.push(b'\n');
-                said.clear();
-                if input.write_all(&line).await.is_err() {
-                    break Outcome::Failed("Claude Code stopped before it took the code.".into());
-                }
-                daemon.sign_in.publish(state(&AgentKind::Claude, SignInStep::Checking), None);
-            }
-        }
-        if status.is_some() && (eof || link.is_none()) {
-            break match status {
-                Some(status) if status.success() => {
-                    Outcome::SignedIn(email_of(daemon, &AgentKind::Claude).await)
-                }
-                _ => Outcome::Failed(words(&said)),
-            };
-        }
-    };
-    crate::start_session::end_agent(&mut child).await;
-    outcome
-}
-
-/// The agent's own words for why its sign-in did not finish.
-fn words(said: &[u8]) -> String {
-    crate::accounts::plain(said)
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with("Couldn't log in") || line.starts_with("Error"))
-        .map_or_else(
-            || "Sign-in ended before it finished. Try again.".to_string(),
-            str::to_string,
-        )
-}
-
-/// `codex app-server`, spoken to in JSON lines.
-struct CodexServer {
-    child: tokio::process::Child,
-    input: tokio::process::ChildStdin,
-    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    next: u64,
-}
-
-impl CodexServer {
-    async fn start(daemon: &Daemon) -> Result<Self> {
-        let environment = crate::start_session::phone_environment();
-        let login_path = crate::start_session::login_shell_path(&environment).await;
-        let codex = crate::start_session::codex_path_in(
-            &environment,
-            daemon.config.agent_bin(&AgentKind::Codex),
-            login_path.as_deref(),
-        )
-        .context("Codex is not installed here.")?;
-        let args = [
-            codex.as_os_str(),
-            "app-server".as_ref(),
-            "-c".as_ref(),
-            r#"cli_auth_credentials_store="file""#.as_ref(),
-        ];
-        let mut command = crate::start_session::account_command(&environment, None, &args).await;
-        command
-            .current_dir(protocol::home_dir())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let mut child = crate::spawn::spawn(&mut command)?;
-        let input = child.stdin.take().context("no pipe")?;
-        let lines = BufReader::new(child.stdout.take().context("no pipe")?).lines();
-        let mut server = Self {
-            child,
-            input,
-            lines,
-            next: 1,
-        };
-        server
-            .ask(
-                "initialize",
-                json!({"clientInfo": {"name": "codeconnect-ccd", "title": "CodeConnect daemon", "version": "0"}}),
-            )
-            .await?;
-        server.write(&json!({"method": "initialized"})).await?;
-        Ok(server)
+/// Test: `agent`'s active account at the home whose store is `store`, signed in and allowed in sandboxes. Its folder.
+#[cfg(test)]
+pub(crate) fn signed_in(store: &crate::store::Store, agent: &AgentKind) -> PathBuf {
+    let account = store.fixture_account(agent.as_str());
+    let home = AccountEnv::for_account(&protocol::root_dir(), &account)
+        .unwrap()
+        .unwrap();
+    if *agent == AgentKind::Claude {
+        crate::accounts::sandboxes::keep(&account.id, "sk-ant-oat01-fixture").unwrap();
+    } else {
+        let login = json!({"auth_mode": "chatgpt", "last_refresh": protocol::time::now_rfc3339(), "tokens": {
+            "id_token": "fixture-id", "access_token": "fixture-access", "refresh_token": "fixture-refresh",
+            "account_id": "fixture-account"}});
+        std::fs::write(home.folder().join("auth.json"), login.to_string()).unwrap();
     }
-
-    async fn write(&mut self, frame: &Value) -> Result<()> {
-        self.input
-            .write_all(format!("{frame}\n").as_bytes())
-            .await
-            .context("Codex stopped.")
-    }
-
-    /// The next frame it sends; what its shell printed as it started is not one.
-    async fn frame(&mut self) -> Result<Value> {
-        loop {
-            let line = self.lines.next_line().await?.context("Codex stopped.")?;
-            if let Ok(frame) = serde_json::from_str::<Value>(&line) {
-                return Ok(frame);
-            }
-        }
-    }
-
-    /// `method`'s result, other frames passed over.
-    async fn ask(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next;
-        self.next += 1;
-        self.write(&json!({"id": id, "method": method, "params": params}))
-            .await?;
-        loop {
-            let frame = self.frame().await?;
-            if frame["id"] == id {
-                anyhow::ensure!(frame["result"].is_object(), "Codex refused {method}.");
-                return Ok(frame["result"].clone());
-            }
-        }
-    }
-
-    async fn end(mut self) {
-        drop(self.input);
-        crate::start_session::end_agent(&mut self.child).await;
-    }
-}
-
-/// `account/login/start` of a device code: its link and code are shown, and the person approves on OpenAI's page.
-async fn codex_flow(daemon: &Arc<Daemon>, mut cancel: oneshot::Receiver<()>) -> Outcome {
-    let mut server = match CodexServer::start(daemon).await {
-        Ok(server) => server,
-        Err(err) => return Outcome::Failed(format!("{err:#}")),
-    };
-    let outcome = async {
-        let started = server
-            .ask("account/login/start", json!({"type": "chatgptDeviceCode"}))
-            .await?;
-        let login_id = started["loginId"].as_str().context("no login id")?.to_string();
-        let mut waiting = state(&AgentKind::Codex, SignInStep::Waiting);
-        waiting.link = started["verificationUrl"].as_str().map(|url| Redacted::from(url.to_string()));
-        waiting.user_code = started["userCode"].as_str().map(|code| Redacted::from(code.to_string()));
-        daemon
-            .sign_in
-            .publish(waiting, Some(Instant::now() + CODEX_CODE_LIFE));
-        loop {
-            tokio::select! {
-                _ = &mut cancel => {
-                    let _ = server.ask("account/login/cancel", json!({"loginId": login_id})).await;
-                    return Ok(Outcome::Cancelled);
-                }
-                frame = server.frame() => {
-                    let frame = frame?;
-                    if frame["method"] == "account/login/completed" && frame["params"]["loginId"] == login_id.as_str() {
-                        if frame["params"]["success"] == true {
-                            let account = server.ask("account/read", json!({"refreshToken": false})).await?;
-                            return Ok(Outcome::SignedIn(account["account"]["email"].as_str().map(str::to_string)));
-                        }
-                        let why = frame["params"]["error"].as_str().unwrap_or("Sign-in did not finish.");
-                        return Ok(Outcome::Failed(why.to_string()));
-                    }
-                }
-            }
-        }
-    }
-    .await
-    .unwrap_or_else(|err: anyhow::Error| Outcome::Failed(format!("{err:#}")));
-    server.end().await;
-    outcome
+    home.folder().to_path_buf()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-
-    /// A stand-in `claude` shaped from the real one (a-signin-run, 2.1.332): `auth login` prints its link, holds stdin
-    /// open for one line and, given `good#<state>`, stores the account; any other line is "wasn't accepted" and exit 1.
-    const CLAUDE: &str = "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$1 $2\" >> \"$here/runs\"\n\
-        if [ \"$1 $2\" = \"auth status\" ]; then\n\
-          if [ -f \"$here/credential\" ]; then printf '{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"email\": \"%s\"}\\n' \"$(cat \"$here/credential\")\"; exit 0; fi\n\
-          printf '{\"loggedIn\": false, \"authMethod\": \"none\"}\\n'; exit 1\n\
-        fi\n\
-        if [ \"$1 $2\" = \"auth login\" ]; then\n\
-          echo $$ > \"$here/pid\"\n\
-          echo 'Opening browser to sign in…'; echo \"If the browser didn't open, visit:\"\n\
-          echo 'https://claude.ai/oauth/authorize?fixture'; printf 'Paste code here if prompted > '\n\
-          read -r line\n\
-          case \"$line\" in\n\
-            good#*) timeout 1 cat >> \"$here/more\"; echo approved@example.test > \"$here/credential\"; echo 'Login successful.'; exit 0;;\n\
-            *) echo 'Signing in…'; echo \"Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\"; exit 1;;\n\
-          esac\n\
-        fi\nexit 2\n";
-
-    /// A stand-in `codex app-server` shaped from the real one (a-signin-run, 0.177.4): `account/login/start` answers
-    /// the link and code, and `account/login/completed` follows when `approve` or `expire` appears next to it, or at a
-    /// cancel.
-    const CODEX: &str = "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$1\" >> \"$here/runs\"\n[ \"$1\" = app-server ] || exit 2\n\
-        while IFS= read -r line; do\n\
-          id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
-          case \"$line\" in\n\
-            *'\"initialize\"'*) printf '{\"id\":%s,\"result\":{\"userAgent\":\"stand-in\"}}\\n' \"$id\";;\n\
-            *account/login/start*)\n\
-              printf '{\"id\":%s,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"L1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-EFGH\"}}\\n' \"$id\"\n\
-              ( while :; do\n\
-                  if [ -f \"$here/approve\" ]; then echo approved@example.test > \"$here/credential\"; printf '{\"method\":\"account/login/completed\",\"params\":{\"loginId\":\"L1\",\"success\":true,\"error\":null}}\\n'; exit; fi\n\
-                  if [ -f \"$here/expire\" ]; then printf '{\"method\":\"account/login/completed\",\"params\":{\"loginId\":\"L1\",\"success\":false,\"error\":\"device auth timed out after 15 minutes\"}}\\n'; exit; fi\n\
-                  sleep 0.05; done ) &;;\n\
-            *account/login/cancel*) echo cancelled > \"$here/cancelled\"; printf '{\"id\":%s,\"result\":{\"status\":\"canceled\"}}\\n' \"$id\";;\n\
-            *account/read*) if [ -f \"$here/credential\" ]; then printf '{\"id\":%s,\"result\":{\"account\":{\"email\":\"%s\",\"planType\":\"plus\",\"type\":\"chatgpt\"},\"requiresOpenaiAuth\":true}}\\n' \"$id\" \"$(cat \"$here/credential\")\"; else printf '{\"id\":%s,\"result\":{\"account\":null,\"requiresOpenaiAuth\":true}}\\n' \"$id\"; fi;;\n\
-          esac\n\
-        done\n";
-
-    struct Rig {
-        daemon: Arc<Daemon>,
-        dir: PathBuf,
-        _env: crate::ProcessEnvRead,
-    }
-
-    fn rig(name: &str) -> Rig {
-        let env = crate::ProcessEnvRead::take();
-        let dir = std::env::temp_dir().join(format!(
-            "ccd-signin-{name}-{}",
-            protocol::uid::new().unwrap()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let stand_in = |file: &str, body: &str| {
-            let path = dir.join(file);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-            path.display().to_string()
-        };
-        let config = protocol::config::Config {
-            claude_bin: Some(stand_in("claude", CLAUDE)),
-            codex_bin: Some(stand_in("codex", CODEX)),
-            ..Default::default()
-        };
-        let daemon = Daemon::new(
-            config,
-            Arc::new(crate::store::Store::open_temp("ccd-signin")),
-            Arc::new(crate::apns::LoggingPushSender::new()),
-            crate::state::Endpoint {
-                host: "127.0.0.1".into(),
-                port: 8787,
-                tls: false,
-            },
-        );
-        assert!(daemon
-            .sandbox
-            .set(crate::sandbox::Sandbox {
-                session_uid: protocol::uid::new().unwrap(),
-                secret: "s3cret".into()
-            })
-            .is_ok());
-        Rig {
-            daemon,
-            dir,
-            _env: env,
-        }
-    }
-
-    /// The state once it is `step`, waited for.
-    async fn until(daemon: &Daemon, step: SignInStep) -> SandboxSignInState {
-        let mut seen = daemon.sign_in.subscribe();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if let Some(shown) = seen
-                    .borrow_and_update()
-                    .as_ref()
-                    .filter(|s| s.state.step == step)
-                {
-                    let ServerMessage::SandboxSignIn(told) = shown.message() else {
-                        unreachable!()
-                    };
-                    return told;
-                }
-                seen.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "never reached {step:?}: {:?}",
-                daemon
-                    .sign_in
-                    .shown
-                    .borrow()
-                    .as_ref()
-                    .map(|s| s.state.clone())
-            )
-        })
-    }
-
-    fn runs(dir: &Path) -> String {
-        std::fs::read_to_string(dir.join("runs")).unwrap_or_default()
-    }
-
-    const MARKER: &str = "MARKER-SECRET-CODE#MARKER-STATE";
 
     /// **A refused sign-in is recognised from what each agent really says (C14).** The shapes are the ones read in a
     /// sandbox on Claude Code 2.1.337 and Codex 0.174.0 against a model server answering 401, and Codex's own
@@ -686,260 +396,5 @@ mod tests {
             codex_refused(&json!({"message": "m", "codexErrorInfo": "usageLimitExceeded"}))
                 .is_none()
         );
-    }
-
-    /// **A refusal pauses the session and asks, once (C14).** Every device is told `expired` with the agent's words;
-    /// a second refusal says nothing more; a sign-in going is not interrupted by one; Sign In Again then carries on
-    /// as any sign-in. Must-fail: without the once-check each refused turn files another notice.
-    #[tokio::test]
-    async fn a_refused_agent_asks_to_sign_in_again_once_and_a_new_sign_in_replaces_it() {
-        let rig = rig("refused");
-        let uid = rig.daemon.sandbox.get().unwrap().session_uid.clone();
-        let package = crate::store_move::Package {
-            registrations: Vec::new(),
-            session_uid: uid.clone(),
-            at: "E2B".into(),
-            session: None,
-            rows: Default::default(),
-            after_seq: 0,
-            events: Vec::new(),
-            files: Vec::new(),
-        };
-        rig.daemon.store.activate("m-refused", 1, &package).unwrap();
-        let now = protocol::time::now_rfc3339();
-        let row = crate::store::SessionRow {
-            session_uid: uid.clone(),
-            session_id: uid.clone(),
-            cwd: "/tmp".into(),
-            claude_session_id: None,
-            transcript_path: None,
-            lifecycle: protocol::event::Lifecycle::Live,
-            created_at: now.clone(),
-            updated_at: now,
-            agent: AgentKind::Claude,
-            codex_thread_id: None,
-        };
-        rig.daemon.store.begin_run(&row, &uid, None, None).unwrap();
-        refused(
-            &rig.daemon,
-            AgentKind::Claude,
-            "Failed to authenticate".into(),
-        )
-        .await;
-        let told = until(&rig.daemon, SignInStep::Expired).await;
-        assert_eq!(told.message.as_deref(), Some("Failed to authenticate"));
-        refused(&rig.daemon, AgentKind::Claude, "again".into()).await;
-        let told = until(&rig.daemon, SignInStep::Expired).await;
-        assert_eq!(
-            told.message.as_deref(),
-            Some("Failed to authenticate"),
-            "the second refusal says nothing new"
-        );
-        let notices = |daemon: &Daemon| {
-            daemon.store.read().query_row(
-            "SELECT count(*) FROM events WHERE session_uid=?1 AND payload LIKE '%sandbox_sign_in%'", [&uid], |row| row.get::<_, i64>(0)).unwrap()
-        };
-        assert_eq!(notices(&rig.daemon), 1, "the notice is filed once");
-        start(&rig.daemon, AgentKind::Claude, true);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        refused(&rig.daemon, AgentKind::Claude, "during".into()).await;
-        assert_eq!(
-            until(&rig.daemon, SignInStep::Waiting).await.step,
-            SignInStep::Waiting
-        );
-    }
-
-    /// **Claude's sign-in is carried and finished (SI1, SI3, Q8).** The link and the wait for a code reach every
-    /// subscriber, a late one included; a line that is no code is told so and the prompt keeps waiting; the code goes to the
-    /// waiting prompt only, and the account it signed in comes back. A code sent while nothing waits is never delivered.
-    /// Must-fail: a refused code (`MARKER`) is the agent's "wasn't accepted" with the marker nowhere in it.
-    #[tokio::test]
-    async fn a_claude_sign_in_goes_from_its_link_to_the_account_and_never_keeps_the_code() {
-        let rig = rig("claude");
-        let sign_in = &rig.daemon.sign_in;
-        sign_in.submit(Redacted::from("good#early"));
-        start(&rig.daemon, AgentKind::Claude, false);
-        let waiting = until(&rig.daemon, SignInStep::Waiting).await;
-        assert_eq!(
-            waiting.link.as_ref().unwrap().expose(),
-            "https://claude.ai/oauth/authorize?fixture"
-        );
-        assert!(waiting.needs_code && waiting.seconds_left.is_none());
-        assert!(
-            rig.daemon.timer.lock().unwrap().signing(),
-            "a sign-in going is a turn waiting on the person"
-        );
-        assert!(
-            !rig.dir.join("credential").exists(),
-            "the code sent too early went nowhere"
-        );
-
-        sign_in.submit(Redacted::from("nohash"));
-        let told = loop {
-            let shown = until(&rig.daemon, SignInStep::Waiting).await;
-            if shown.message.is_some() {
-                break shown;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        assert!(told.message.unwrap().contains("including the #"));
-
-        sign_in.submit(Redacted::from(MARKER));
-        let failed = until(&rig.daemon, SignInStep::Failed).await;
-        let said = failed.message.unwrap();
-        assert!(
-            said.contains("wasn't accepted") && !said.contains("MARKER"),
-            "{said}"
-        );
-        assert!(!rig.dir.join("credential").exists());
-        assert!(
-            !rig.daemon.timer.lock().unwrap().signing(),
-            "a finished sign-in waits on no one"
-        );
-
-        start(&rig.daemon, AgentKind::Claude, true);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        sign_in.submit(Redacted::from("good#state"));
-        until(&rig.daemon, SignInStep::Checking).await;
-        sign_in.submit(Redacted::from("good#second-paste"));
-        let done = until(&rig.daemon, SignInStep::SignedIn).await;
-        assert_eq!(done.email.as_deref(), Some("approved@example.test"));
-        assert!(
-            !rig.dir.join("more").exists()
-                || std::fs::read_to_string(rig.dir.join("more"))
-                    .unwrap()
-                    .is_empty(),
-            "a code sent while the agent checks one reaches no prompt"
-        );
-        assert!(done.link.is_none() && done.message.is_none());
-    }
-
-    /// **Two devices answering the one sign-in at once give its prompt one code** (PB-9: every device sees the pending
-    /// sign-in and any can answer it). Both codes arrive while Claude waits for one: the first goes to its prompt and the
-    /// sign-in finishes on it; the other reaches no prompt.
-    #[tokio::test]
-    async fn two_devices_answering_at_once_give_the_prompt_one_code() {
-        let rig = rig("claude");
-        start(&rig.daemon, AgentKind::Claude, false);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        rig.daemon
-            .sign_in
-            .submit(Redacted::from("good#from-the-mac"));
-        rig.daemon
-            .sign_in
-            .submit(Redacted::from("good#from-the-iphone"));
-        let done = until(&rig.daemon, SignInStep::SignedIn).await;
-        assert_eq!(done.email.as_deref(), Some("approved@example.test"));
-        assert!(
-            !rig.dir.join("more").exists()
-                || std::fs::read_to_string(rig.dir.join("more"))
-                    .unwrap()
-                    .is_empty(),
-            "the second code reaches no prompt"
-        );
-    }
-
-    /// **Sign In Again restarts the agent only when the account approved is another (G6, SI4).** A Claude run is
-    /// live in the sandbox, signed in as `old@`; a sign-in that ends as `approved@` stops it, one that ends as the
-    /// account it was signed in as does not. Must-fail: a restart on every sign-in stops the run of the same account;
-    /// one that never restarts leaves Codex on the account it held.
-    #[tokio::test]
-    async fn a_new_sign_in_restarts_the_running_agent_only_for_another_account() {
-        for (before, restarted) in [("old@example.test", true), ("approved@example.test", false)] {
-            let rig = rig("restart");
-            let uid = rig.daemon.sandbox.get().unwrap().session_uid.clone();
-            let (link, mut stops) = tokio::sync::mpsc::unbounded_channel();
-            rig.daemon
-                .host_link_attached(&uid, crate::state::HostLink::Claude(link))
-                .await;
-            std::fs::write(rig.dir.join("credential"), format!("{before}\n")).unwrap();
-            start(&rig.daemon, AgentKind::Claude, true);
-            until(&rig.daemon, SignInStep::Waiting).await;
-            rig.daemon.sign_in.submit(Redacted::from("good#state"));
-            until(&rig.daemon, SignInStep::SignedIn).await;
-            assert_eq!(stops.try_recv().is_ok(), restarted, "signed in as {before}");
-        }
-    }
-
-    /// **Cancel ends the sign-in and leaves no credential (SI2).** Its process ends and nothing is stored. Must-fail:
-    /// a cancel that only changes what is shown leaves `claude auth login` waiting on stdin.
-    #[tokio::test]
-    async fn cancelling_a_sign_in_ends_its_process_and_leaves_no_credential() {
-        let rig = rig("cancel");
-        start(&rig.daemon, AgentKind::Claude, true);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        let pid: i32 = std::fs::read_to_string(rig.dir.join("pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        rig.daemon.sign_in.cancel();
-        until(&rig.daemon, SignInStep::Cancelled).await;
-        let gone = tokio::time::timeout(Duration::from_secs(10), async {
-            // SAFETY: signal 0 only asks whether the process exists.
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        assert!(gone.is_ok(), "the sign-in's process is still running");
-        assert!(!rig.dir.join("credential").exists());
-        assert!(!rig.daemon.timer.lock().unwrap().signing());
-    }
-
-    /// **An agent already signed in says as whom, with no sign-in run (Q8), unless asked again (SI4).** Must-fail: a start
-    /// that always logs in runs `auth login` for an agent that is signed in.
-    #[tokio::test]
-    async fn a_signed_in_agent_reads_back_its_account_without_a_new_sign_in() {
-        let rig = rig("readback");
-        std::fs::write(rig.dir.join("credential"), "kept@example.test\n").unwrap();
-        start(&rig.daemon, AgentKind::Claude, false);
-        let done = until(&rig.daemon, SignInStep::SignedIn).await;
-        assert_eq!(done.email.as_deref(), Some("kept@example.test"));
-        assert!(!runs(&rig.dir).contains("auth login"), "{}", runs(&rig.dir));
-    }
-
-    /// **Codex's device code is shown with its time left and finishes by itself (SI1).** Nothing is brought back; the
-    /// approval is the person's, on OpenAI's page. Must-fail: a code that expires is the agent's own words, and Try
-    /// Again starts a new one.
-    #[tokio::test]
-    async fn a_codex_device_code_is_shown_with_its_time_and_ends_as_the_agent_says() {
-        let rig = rig("codex");
-        start(&rig.daemon, AgentKind::Codex, false);
-        let waiting = until(&rig.daemon, SignInStep::Waiting).await;
-        assert_eq!(
-            waiting.link.as_ref().unwrap().expose(),
-            "https://auth.openai.com/codex/device"
-        );
-        assert_eq!(waiting.user_code.as_ref().unwrap().expose(), "ABCD-EFGH");
-        assert!(!waiting.needs_code);
-        let left = waiting.seconds_left.unwrap();
-        assert!((890..=900).contains(&left), "{left}");
-        std::fs::write(rig.dir.join("expire"), "").unwrap();
-        let failed = until(&rig.daemon, SignInStep::Failed).await;
-        assert_eq!(
-            failed.message.as_deref(),
-            Some("device auth timed out after 15 minutes")
-        );
-        std::fs::remove_file(rig.dir.join("expire")).unwrap();
-
-        start(&rig.daemon, AgentKind::Codex, true);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        std::fs::write(rig.dir.join("approve"), "").unwrap();
-        let done = until(&rig.daemon, SignInStep::SignedIn).await;
-        assert_eq!(done.email.as_deref(), Some("approved@example.test"));
-    }
-
-    /// **Cancel on a Codex sign-in asks Codex to cancel it (SI2).** Must-fail: without `account/login/cancel` its
-    /// device code stays live.
-    #[tokio::test]
-    async fn cancelling_a_codex_sign_in_cancels_its_login() {
-        let rig = rig("codex-cancel");
-        start(&rig.daemon, AgentKind::Codex, true);
-        until(&rig.daemon, SignInStep::Waiting).await;
-        rig.daemon.sign_in.cancel();
-        until(&rig.daemon, SignInStep::Cancelled).await;
-        assert!(rig.dir.join("cancelled").exists());
-        assert!(!rig.dir.join("credential").exists());
     }
 }

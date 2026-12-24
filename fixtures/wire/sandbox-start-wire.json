@@ -1,5 +1,9 @@
 {
   "claimed": {
+    "account": {
+      "id": "fixture-claude",
+      "label": "Personal"
+    },
     "agent": "claude",
     "blocked_on": [],
     "codex_link": "none",
@@ -26,6 +30,10 @@
     "updated_at": "2026-12-17T10:00:00Z"
   },
   "failed": {
+    "account": {
+      "id": "fixture-claude",
+      "label": "Personal"
+    },
     "agent": "claude",
     "blocked_on": [],
     "codex_link": "none",
@@ -49,6 +57,10 @@
     "updated_at": "2026-12-17T10:00:00Z"
   },
   "flipped": {
+    "account": {
+      "id": "fixture-claude",
+      "label": "Personal"
+    },
     "agent": "claude",
     "blocked_on": [],
     "codex_link": "none",

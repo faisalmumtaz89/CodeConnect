@@ -98,6 +98,8 @@ pub(super) struct BrowserLogin {
     output: AsyncFd<File>,
     input: AsyncFd<File>,
     agent: String,
+    /// The program draws a terminal screen, and Return ends a line there.
+    terminal: bool,
 }
 
 /// `agent`'s arguments that sign it in by `method`; OpenCode's, those of its major version `opencode`.
@@ -224,7 +226,8 @@ impl BrowserLogin {
         home.prepare_claude(env).await?;
         let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
         command.current_dir(home.folder()).kill_on_drop(true);
-        let (output, input, child) = if matches!(agent, "qwen-code" | "copilot") {
+        let terminal = matches!(agent, "qwen-code" | "copilot") || *args == super::sandboxes::SETUP;
+        let (output, input, child) = if terminal {
             let (master, slave) = crate::terminal::open_terminal(240, 40)?;
             let input = master.try_clone()?;
             command.env("TERM", "xterm-256color");
@@ -241,6 +244,7 @@ impl BrowserLogin {
                 output: AsyncFd::new(File::from(output))?,
                 input: AsyncFd::new(File::from(input))?,
                 agent: agent.into(),
+                terminal,
             },
             child,
         ))
@@ -258,12 +262,13 @@ impl BrowserLogin {
         Ok(())
     }
 
+    /// Carry the sign-in between the program and the person until it ends; the last of what it printed.
     pub async fn interact(
         &self,
         request: &str,
         mut prompt: Option<Prompt>,
         child: &mut tokio::process::Child,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let mut buf = [0; 4096];
         let mut output = Vec::new();
         let mut link = None;
@@ -295,7 +300,7 @@ impl BrowserLogin {
                     }
                 }, if !eof => {
                     let n = match read {
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && matches!(self.agent.as_str(), "qwen-code" | "copilot") => 0,
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.terminal => 0,
                         other => other?,
                     };
                     if n == 0 { eof = true; continue; }
@@ -304,6 +309,10 @@ impl BrowserLogin {
                     let text = plain(&output);
                     if self.agent == "qwen-code" && link.is_some() && text.contains("Qwen OAuth Authentication Error") {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
+                    }
+                    // Claude Code's terminal says why and waits to try again.
+                    if let Some((_, why)) = text.split_once("OAuth error: ").filter(|(_, why)| self.terminal && why.contains('\n')) {
+                        anyhow::bail!("{}", why.lines().next().unwrap_or_default().trim());
                     }
                     if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
                         self.write(b"\r").await?;
@@ -346,7 +355,8 @@ impl BrowserLogin {
                         prompt.as_ref().expect("guarded prompt").show(request, url, true, &problem.to_string(), None)?;
                         continue;
                     }
-                    self.write(format!("{value}\n").as_bytes()).await?;
+                    let end = if self.terminal { '\r' } else { '\n' };
+                    self.write(format!("{value}{end}").as_bytes()).await?;
                     prompt = None;
                 }
 
@@ -356,12 +366,12 @@ impl BrowserLogin {
             !needs_link || link.is_some(),
             "The agent did not provide a sign-in link."
         );
-        Ok(())
+        Ok(plain(&output))
     }
 }
 
 // Strip terminal colour and cursor controls without interpreting them as input.
-pub(crate) fn plain(bytes: &[u8]) -> String {
+fn plain(bytes: &[u8]) -> String {
     let mut clean = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -392,7 +402,7 @@ fn param(uri: &http::Uri, key: &str) -> Option<String> {
     (values.next().is_none() && !first.is_empty()).then_some(first)
 }
 
-pub(crate) fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
+fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
     for word in text.split_inclusive(char::is_whitespace) {
         // A pipe read may end in the middle of a URL.
         if !word.ends_with(char::is_whitespace) {
@@ -498,7 +508,7 @@ pub(crate) fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>
     None
 }
 
-pub(crate) fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
+fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
     ensure!(
         !value.is_empty() && value.len() <= 8192 && value.bytes().all(|b| b.is_ascii_graphic()),
         "Paste one sign-in code or the final page URL."

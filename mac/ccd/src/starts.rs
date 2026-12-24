@@ -641,8 +641,8 @@ async fn launch(
                 Ok(()) => {
                     started.push(child.session_uid.clone());
                     format!(
-                        "“{}” started as session {}, on branch {} in {}, in a {} sandbox. The person signs it in \
-                         first; it comes home when it finishes, and its report reaches you then.",
+                        "“{}” started as session {}, on branch {} in {}, in a {} sandbox. It comes home when \
+                         it finishes, and its report reaches you then.",
                         session.title, child.session_uid, session.branch, child.cwd, child.place
                     )
                 }

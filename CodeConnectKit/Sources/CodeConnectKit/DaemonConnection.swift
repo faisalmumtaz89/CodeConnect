@@ -387,8 +387,14 @@ public final class DaemonConnection {
     /// tells the sandbox a turn starts, as `send` does where the agent runs there.
     func workspaceReach() async throws -> SandboxReach {
         try await wakeSandboxIfPaused()
-        guard let sandbox, let box = sandbox.box, !sandboxAtCap, phase.isConnected else { throw ConnectionError.notConnected }
+        guard let sandbox, let reach = sandboxReach, !sandboxAtCap else { throw ConnectionError.notConnected }
         if let socket { try? await sandbox.refresh(socket, starting: false, startsTurn: true, renew: false) }
+        return reach
+    }
+
+    /// The way to the sandbox this link is to, while it answers.
+    var sandboxReach: SandboxReach? {
+        guard let sandbox, let box = sandbox.box, phase.isConnected else { return nil }
         return SandboxReach(address: box.address, headers: box.headers, secret: sandbox.record.secret)
     }
 
@@ -402,25 +408,22 @@ public final class DaemonConnection {
     /// nil otherwise and once it is woken.
     public private(set) var sandboxQuietAt: Date?
     public private(set) var sandboxHours = 0.0
-    /// Where the sandbox's sign-in stands (minor 96): the latest `sandbox_sign_in` frame, every device told alike. Held
-    /// in memory only, never cached or kept, and dropped with the connection.
+    /// Where the sign-in of the sandbox's agent stands (minor 102): the latest `sandbox_sign_in` frame, every device told
+    /// alike. Held in memory only, and dropped with the connection.
     public private(set) var sandboxSignIn: SandboxSignInState?
     /// The sandboxes this device is to make for the `sessions_start` cards it answered (minor 100), by the card's
     /// request id: the latest `started_children` frame of each. Held in memory only, and dropped with the connection.
     public private(set) var startedChildren: [String: [StartedChild]] = [:]
 
-    /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot. `attachOnly` says when this device
-    /// only attaches to the sandbox's daemon (`SandboxLink.attachOnly`).
+    /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
-                             wake: Bool, budget: (() -> SandboxBudget)? = nil, attachOnly: @escaping () -> Bool = { false },
-                             keepQuietAt: ((Date?) -> Void)? = nil) {
+                             wake: Bool, budget: (() -> SandboxBudget)? = nil, keepQuietAt: ((Date?) -> Void)? = nil) {
         stop()
         endpoint = nil
         dialIsForPairing = false
         usingTLS = true
         let link = SandboxLink(
-            client: client, record: record, budget: budget ?? { .current(for: record.provider) }, attachOnly: attachOnly,
-            keepQuietAt: keepQuietAt)
+            client: client, record: record, budget: budget ?? { .current(for: record.provider) }, keepQuietAt: keepQuietAt)
         sandbox = link
         superviseSandbox(link, wake: wake)
     }
@@ -1425,24 +1428,6 @@ public final class DaemonConnection {
         try await send(.submitAccountLoginCode(requestID: requestID, code: code))
     }
 
-    /// Starts `agent`'s sign-in on this sandbox, or Try Again, or Sign In Again with `again`. Its answer is
-    /// `sandboxSignIn`, which every device of the sandbox sees.
-    public func startSandboxSignIn(agent: String, again: Bool = false) async throws {
-        try await send(.sandboxSignIn(agent: agent, again: again))
-    }
-
-    /// Carries the code Claude's page showed to the sign-in's prompt; it is not kept.
-    public func submitSandboxSignInCode(_ code: String) async throws {
-        guard !code.isEmpty, code.utf8.count <= 8192, !code.contains(where: { $0.isNewline }) else {
-            throw ConnectionError.transport("Sign-in cannot accept this code.")
-        }
-        try await send(.sandboxSignInCode(SandboxSignInCode(code)))
-    }
-
-    public func cancelSandboxSignIn() async throws {
-        try await send(.cancelSandboxSignIn)
-    }
-
     public func cancelAccountLogin(requestID: String) async throws {
         guard logins[requestID] != nil else { return }
         try await send(.cancelAccountLogin(requestID: requestID))
@@ -1849,6 +1834,11 @@ public final class DaemonConnection {
             if case .sandboxReach = message { timeout = Self.handoffTimeout }
             if case .workspaceMove = message { running = true }
             if case .workspaceControl(_, _, "freeze") = message { running = true }
+        case .signInSandbox(let moveID, _, _):
+            guard profile.protocolMinor >= Wire.sandboxStartMinor else {
+                throw ConnectionError.incompatible(Self.differentVersion(named: nil))
+            }
+            (id, timeout) = (moveID, Self.handoffTimeout)
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }

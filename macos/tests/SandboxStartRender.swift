@@ -79,26 +79,14 @@ struct SandboxStartRender {
         let chosen = snapshot(menu(offer(), destination: .e2b), size: CGSize(width: 700, height: 590), wait: 2.5)
         try write(chosen, "start-menu-chosen", in: out)
 
-        let waiting = SandboxSignInState(
-            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
-        defaults.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        let claude = snapshot(page(.fixture(step: .signingIn, signIn: waiting)), size: CGSize(width: 520, height: 0), wait: 0.5)
-        try write(claude, "start-page-claude", in: out)
-        defaults.removeObject(forKey: "CC_SANDBOX_CODE")
-        let codex = SandboxSignInState(
-            agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "AB12-CD34", secondsLeft: 899)
-        try write(
-            snapshot(page(.fixture(agent: .codex, step: .signingIn, signIn: codex)), size: CGSize(width: 520, height: 0), wait: 0.5),
-            "start-page-codex", in: out)
-        let failed = SandboxSignInState(agent: "claude", step: .failed, message: "Couldn’t log in: That code wasn’t accepted.")
-        try write(
-            snapshot(page(.fixture(step: .signingIn, signIn: failed)), size: CGSize(width: 520, height: 0), wait: 0.5),
-            "start-page-failed-sign-in", in: out)
         try write(
             snapshot(page(.fixture(step: .making)), size: CGSize(width: 520, height: 0), wait: 0.5), "start-page-making", in: out)
         try write(
+            snapshot(page(.fixture(agent: .codex, step: .sending)), size: CGSize(width: 520, height: 0), wait: 0.5),
+            "start-page-sending", in: out)
+        try write(
             snapshot(
-                page(.fixture(step: .opening, email: "fm@example.test", outcome: .failed("E2B refused its key."))),
+                page(.fixture(step: .opening, outcome: .failed("E2B refused its key."))),
                 size: CGSize(width: 520, height: 0), wait: 0.5),
             "start-page-failed", in: out)
         // The second line under E2B says why it is dimmed, and the chip names the sandbox once one is chosen.

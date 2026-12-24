@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a session in a sandbox waits on, read from the link this device holds to its sandbox (C10, C13, C14): paused or
-/// being woken, stopped at the provider's monthly cap, or its agent's sign-in refused. The session's row, header, band
+/// being woken, stopped at the provider's monthly cap, or its agent's sign-in run out. The session's row, header, band
 /// over its reply box and the box's own words all read it.
 public struct SandboxStanding: Equatable, Sendable {
     public let provider: SandboxProvider
@@ -14,8 +14,17 @@ public struct SandboxStanding: Equatable, Sendable {
     public let quietAt: Date?
     /// The provider's monthly cap is reached, so the sandbox stays paused.
     public let capped: Bool
-    /// The agent's sign-in, while it is refused or being made again; nil once it is signed in.
-    public let signIn: SandboxSignInState?
+    /// Why the agent, refused its sign-in, has no new one; nil once it has, or while its home is asked for it.
+    public let signIn: SignIn?
+
+    public enum SignIn: Equatable, Sendable {
+        /// The home that gives it is off.
+        case homeOff
+        /// This Claude account is to be allowed in sandboxes again.
+        case allow(account: String)
+        /// Home gave none, for this reason.
+        case refused(String)
+    }
 
     /// "Paused" or "Waking": what a row and a header say of the sandbox after its name, past the place line's own ·; nil
     /// while it runs.
@@ -34,20 +43,33 @@ public struct SandboxStanding: Equatable, Sendable {
 
     /// The reply box's words, or nil when its own stand.
     public var prompt: String? {
-        capped ? SandboxStateWords.capPrompt : signIn != nil ? SandboxStateWords.signInPrompt
-            : paused ? SandboxStateWords.replyToWake(agent, provider) : nil
+        if capped { return SandboxStateWords.capPrompt }
+        if let signIn { return SandboxStateWords.signInPrompt(signIn, home: home) }
+        return paused ? SandboxStateWords.replyToWake(agent, provider) : nil
     }
 
-    /// A reply cannot go: the cap holds it, or the agent cannot answer until it signs in.
+    /// A reply cannot go: the cap holds it, or the agent cannot answer until it has a new sign-in.
     public var blocksReply: Bool { capped || signIn != nil }
 
     /// The cap wins over a sign-in: nothing wakes at the cap.
-    public var band: Band? { capped ? .cap : signIn != nil ? .signIn : nil }
+    public var band: Band? { capped ? .cap : signIn.map { .signIn($0) } }
 
-    public enum Band: Equatable, Sendable { case cap, signIn }
+    public enum Band: Equatable, Sendable { case cap, signIn(SignIn) }
 
-    /// Resume is offered: the sandbox is paused, unless its agent's sign-in stands, whose fix is Sign In Again.
-    public var offersResume: Bool { paused && band != .signIn }
+    public func title(_ band: Band) -> String {
+        band == .cap ? SandboxStateWords.capTitle(provider) : SandboxStateWords.signInTitle(agent)
+    }
+
+    /// Under the title: what the cap stopped, or what gives the agent a new sign-in.
+    public func line(_ band: Band) -> String {
+        switch band {
+        case .cap: SandboxStateWords.capLine(provider)
+        case .signIn(let why): SandboxStateWords.signInLine(why, agent: agent, home: home)
+        }
+    }
+
+    /// Resume is offered: the sandbox is paused, unless its agent's sign-in ran out, whose fix its band says.
+    public var offersResume: Bool { paused && (capped || signIn == nil) }
 
     /// What the band says of a pause: "Paused after 5 quiet minutes · 5:02 PM", or "E2B · Paused"; "E2B · Waking" while
     /// it wakes, as the header says.
@@ -133,10 +155,27 @@ public enum SandboxStateWords {
     }
 
     // The sign-in (C14).
-    public static let signInPrompt = "Sign in again to carry on"
-    public static let signInAgain = "Sign In Again"
-    public static func signInTitle(_ agent: StartAgent) -> String { "\(agent.displayName) needs to sign in again in this sandbox" }
-    public static func signInLine(_ agent: StartAgent) -> String { "Sign In Again shows \(agent.shortName)’s sign-in here, on any device." }
+    public static let allowAgain = "Allow Again"
+    public static func signInTitle(_ agent: StartAgent) -> String {
+        agent == .claude ? "Claude Code needs your approval again" : "\(agent.displayName)’s sign-in ran out"
+    }
+    /// What to do about it, for the agent of a session whose home is `home`.
+    public static func signInLine(_ signIn: SandboxStanding.SignIn, agent: StartAgent, home: String) -> String {
+        switch signIn {
+        case .homeOff where agent == .claude: "Turn on \(home), then allow Claude for another year."
+        case .homeOff: "Turn on \(home), then send your message again."
+        case .allow: "Allow it for another year, then send your message again."
+        case .refused(let why): why
+        }
+    }
+    public static func signInPrompt(_ signIn: SandboxStanding.SignIn, home: String) -> String {
+        switch signIn {
+        case .homeOff: "Turn on \(home) to carry on"
+        case .allow: "Allow Claude again to carry on"
+        case .refused: "Sign in again to carry on"
+        }
+    }
+    public static func olderHome(_ home: String) -> String { "Update CodeConnect on \(home), then send your message again." }
 
     // The timeline's notices, filed by the sandbox's daemon.
     public static func capNotice(_ provider: String) -> String { "Paused at your \(provider) cap" }
@@ -161,10 +200,11 @@ extension Machines {
             let agent = StartAgent(rawValue: summary.agent.rawValue)
         else { return nil }
         let link = held.connection
-        // A start's sign-in that was cancelled ended the start: it stands for nothing.
-        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn || $0.step == .cancelled && startUnderWay(key) ? nil : $0 }
+        let home = models.first { $0.lists(key) }
+        let signIn: SandboxStanding.SignIn? = link.sandboxSignIn?.step != .expired ? nil
+            : home?.linkOffline != false ? .homeOff : renewals[key]?.refused
         let standing = SandboxStanding(
-            provider: provider, agent: agent, home: models.first { $0.lists(key) }?.machineName ?? "your computer",
+            provider: provider, agent: agent, home: home?.machineName ?? "your computer",
             paused: link.sandboxPaused || link.sandboxWaking, waking: link.sandboxWaking, quietAt: link.sandboxQuietAt,
             capped: link.sandboxAtCap, signIn: signIn)
         return standing.paused || standing.signIn != nil ? standing : nil
@@ -173,12 +213,10 @@ extension Machines {
     /// The header's place while `row` moves (C9): "lumen5090 → E2B" on its way out, "E2B → lumen5090" on its way home.
     /// This device's own move says it while it runs; else the session's listing does, as for its reply box's wait
     /// (`listedMove`), so every device says the same and the header says the route while the box waits on the move and a
-    /// listing names its sandbox. A start is the move out ccd lists it as; a sign-in again is no move. Nil while it is not
-    /// moving.
+    /// listing names its sandbox. A start is the move out ccd lists it as. Nil while it is not moving.
     @MainActor
     public func route(_ row: FleetRow) -> SandboxRoute? {
         if let flow = flows[row.id], flow.outcome == .running {
-            guard flow.kind != .signInAgain else { return nil }
             return SandboxRoute(
                 home: flow.home, os: model(for: row.machineID)?.machineOS, sandbox: flow.provider.displayName,
                 homeward: flow.kind == .moveHome)
@@ -187,16 +225,16 @@ extension Machines {
     }
 
     /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
-    /// a sign-in to approve needs the person, a cap stops it.
+    /// a sign-in that ran out needs the person, a cap stops it.
     func withStanding(_ row: FleetRow) -> FleetRow {
         guard row.summary.sandboxProvider != nil, let standing = standing(session: row.id) else { return row }
         var row = row
-        if standing.band == .cap { row.status = .failed } else if standing.band == .signIn { row.status = .blocked }
+        if let band = standing.band { row.status = band == .cap ? .failed : .blocked }
         return row
     }
 
-    /// The flow the session `key` shows, on its row and its page: this device's move of it or sign-in again, else its
-    /// start of it while that runs.
+    /// The flow the session `key` shows, on its row and its page: this device's move of it, else its start of it while
+    /// that runs.
     public func flow(session key: String) -> SandboxFlow? {
         flows[key] ?? starts.first { $0.session == key && $0.outcome == .running }
     }
@@ -217,10 +255,10 @@ extension Machines {
         }
     }
 
-    /// Why a reply to `key` cannot go: its move or its start is under way, or its sandbox is at its cap or waits for a
-    /// sign-in.
+    /// Why a reply to `key` cannot go: its move or its start is under way, or its sandbox is at its cap or its agent's
+    /// sign-in ran out.
     func sandboxWait(for key: String) -> String? {
-        if let flow = flows[key], flow.outcome == .running, let wait = SandboxMoveWords.replyWait(flow) { return wait }
+        if let flow = flows[key], flow.outcome == .running { return SandboxMoveWords.replyWait(flow) }
         if let wait = moveWait(key) { return wait }
         guard let standing = standing(session: key), standing.blocksReply else { return nil }
         return standing.prompt
@@ -272,59 +310,84 @@ extension Machines {
             connected: model.connection.phase.isConnected)
     }
 
-    /// Wakes a paused session's sandbox and has its agent sign in again, shown by the flow that carries the sign-in
-    /// step; the session carries on by itself once it is signed in. Throws, in words, before anything is done.
+    // MARK: The sign-in
+
+    /// Each sandbox whose agent's sign-in is due or was refused gets a new one from its session's home, asked by any device
+    /// that reaches both: once for each change of a link, of where the sign-in stands or of the home's accounts.
     @MainActor
-    @discardableResult
-    public func signInAgain(_ row: FleetRow) throws -> SandboxFlow {
-        guard flows[row.id]?.outcome != .running else { throw SandboxMove.Failure.refused("This session is busy.") }
-        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let record = try SandboxRecords.load(row.id) else {
-            throw SandboxMove.Failure.refused(SandboxMoveWords.noKeyToSandbox)
+    func renewSignIns() {
+        for held in sandboxes {
+            guard let uid = held.sandboxSession else { continue }
+            guard let state = held.connection.sandboxSignIn, state.step != .signedIn else {
+                renewals[uid] = nil
+                continue
+            }
+            guard let home = models.first(where: { $0.lists(uid) }), home.connection.phase.isConnected,
+                let reach = held.connection.sandboxReach
+            else { continue }
+            let asked = SignInRenewal.Asked(
+                state: state, sandbox: held.connection.generation, home: home.connection.generation,
+                accounts: home.accountBook.map { SignInRenewal.accounts($0, of: state.agent) })
+            guard renewals[uid]?.asked != asked else { continue }
+            renewals[uid] = SignInRenewal(asked: asked)
+            Task {
+                let refused = await home.newSignIn(for: uid, at: reach)
+                if renewals[uid]?.asked == asked { renewals[uid]?.refused = refused }
+            }
         }
-        let flow = SandboxFlow(
-            provider: record.provider, agent: agent, folder: row.label.project,
-            home: model(for: row.machineID)?.machineName ?? "your computer", message: "",
-            doing: .init(
-                client: { try await Machines.providerClient(record.provider) }, home: { _ in MoveState(moveID: "", stage: .unknown) },
-                job: .signInAgain(record), link: { SandboxDaemonLink(client: $0) },
-                open: { [weak self] record, _ in
-                    self?.flows[record.sessionID] = nil
-                    self?.sandboxes.first { $0.sandboxSession == record.sessionID }?.connection.retrySandbox()
-                }))
-        flows[row.id] = flow
-        flow.begin()
-        return flow
+    }
+}
+
+/// What a session's home was asked for its sandbox's sign-in under, and why it gave none, once it has said so.
+struct SignInRenewal {
+    struct Asked: Equatable {
+        let state: SandboxSignInState
+        let sandbox: Int
+        let home: Int
+        let accounts: [String]?
+    }
+
+    let asked: Asked
+    var refused: SandboxStanding.SignIn?
+
+    /// What of `agent`'s accounts decides what home can give: which is active, and each one's sign-in and allowance.
+    static func accounts(_ book: AccountBook, of agent: String) -> [String] {
+        let agent = StartAgent(rawValue: agent) ?? .claude
+        return [book.activeID(for: agent) ?? ""] + book.accounts(for: agent).map { "\($0.id) \($0.needsSignIn) \($0.sandboxes)" }
+    }
+}
+
+extension AppModel {
+    /// Has this computer give the sandbox at `reach` its session's sign-in: why it did not, or nil.
+    @MainActor
+    func newSignIn(for uid: String, at reach: SandboxReach) async -> SandboxStanding.SignIn? {
+        guard connection.profile.protocolMinor >= Wire.sandboxStartMinor else {
+            return .refused(SandboxStateWords.olderHome(machineName ?? "your computer"))
+        }
+        do {
+            let said = try await connection.move(.signInSandbox(moveID: SandboxMove.newID(), sessionUID: uid, reach: reach))
+            if said.stage == .active { return nil }
+            return said.allowAccount.map { .allow(account: $0) } ?? .refused(said.reason ?? FleetWords.refusedPlainly)
+        } catch {
+            return .refused(error.localizedDescription)
+        }
     }
 }
 
 #if DEBUG
     extension Machines {
-        /// `-CC_SANDBOX_STANDING paused|waking|cap|sign-in|start-sign-in` with `-CC_SANDBOX_STANDING_SESSION <key>`: that
-        /// session standing so, whatever links this device holds, for a render; `start-sign-in`, starting there on another
-        /// device, at its agent's sign-in (`fixtureStartSignIn`).
+        /// `-CC_SANDBOX_STANDING paused|waking|cap|allow|home-off` with `-CC_SANDBOX_STANDING_SESSION <key>`: that session
+        /// standing so, whatever links this device holds, for a render; `allow`, Claude's account to be allowed again, and
+        /// `home-off`, Codex's sign-in run out with its computer off.
         func fixtureStanding(session key: String) -> SandboxStanding? {
             let defaults = UserDefaults.standard
             guard let state = defaults.string(forKey: "CC_SANDBOX_STANDING"), defaults.string(forKey: "CC_SANDBOX_STANDING_SESSION") == key
             else { return nil }
             let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
-            let refused = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
-            let starting = SandboxSignInState(
-                agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
+            let signIn: SandboxStanding.SignIn? = state == "allow" ? .allow(account: "") : state == "home-off" ? .homeOff : nil
             return SandboxStanding(
-                provider: .e2b, agent: .claude, home: "lumen5090", paused: state != "start-sign-in", waking: state == "waking",
-                quietAt: state == "paused" ? quiet : nil, capped: state == "cap",
-                signIn: state == "sign-in" ? refused : state == "start-sign-in" ? starting : nil)
-        }
-
-        /// `-CC_SANDBOX_STANDING start-sign-in`: the session's start on another device at its sign-in, as this device draws
-        /// its step, for a render; Cancel and the code go nowhere.
-        func fixtureStartSignIn(session key: String) -> SandboxStartSignIn? {
-            guard UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in",
-                let signIn = fixtureStanding(session: key)?.signIn
-            else { return nil }
-            let link = DaemonConnection()
-            link.simulateSandboxForTesting(signIn: signIn)
-            return SandboxStartSignIn(agent: .claude, link: link) {}
+                provider: .e2b, agent: state == "home-off" ? .codex : .claude, home: "lumen5090", paused: signIn == nil,
+                waking: state == "waking", quietAt: state == "paused" ? quiet : nil, capped: state == "cap", signIn: signIn)
         }
     }
 #endif

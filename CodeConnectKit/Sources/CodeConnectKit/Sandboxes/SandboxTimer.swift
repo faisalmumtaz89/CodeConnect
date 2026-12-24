@@ -118,20 +118,16 @@ final class SandboxLink {
     private var currentDeadline: Date?
     private var month = ""
 
-    /// Whether this device only attaches to the sandbox's daemon, never starting or updating it: while another device
-    /// starts the session there, its daemon is that device's to start, and the link waits for it to answer.
-    let attachOnly: () -> Bool
     /// When the sandbox was paused for being quiet, as its record or this link last knew it; nil once it is woken.
     private(set) var quietAt: Date?
     /// Keeps that time, or nil, on the sandbox's synced record.
     private let keepQuietAt: (Date?) -> Void
 
     init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget,
-         attachOnly: @escaping () -> Bool = { false }, keepQuietAt: ((Date?) -> Void)? = nil) {
+         keepQuietAt: ((Date?) -> Void)? = nil) {
         self.client = client
         self.record = record
         self.budget = budget
-        self.attachOnly = attachOnly
         self.keepQuietAt = keepQuietAt ?? { try? SandboxRecords.keep(quietAt: $0, of: record) }
         token = record.secret
         quietAt = record.quietAt
@@ -156,10 +152,8 @@ final class SandboxLink {
         quietAt = nil
         keepQuietAt(nil)
         box = active
-        if !attachOnly() {
-            try await client.connect(active, record: record) { @Sendable [client] box in
-                _ = try await client.command("pgrep -x ccd", in: box)
-            }
+        try await client.connect(active, record: record) { @Sendable [client] box in
+            _ = try await client.command("pgrep -x ccd", in: box)
         }
         return active.address.replacingSchemeWithWSS
     }

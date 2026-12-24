@@ -2,8 +2,7 @@ import CodeConnectKit
 import SwiftUI
 
 /// A session's move between a computer and a sandbox, as rows in its own pane (C9, C11): where it is going and when the
-/// person asked, the steps ticking off, the agent's sign-in there waiting on the person, and Cancel until home has the
-/// code. Once the session is there the rows fold into one line; a move that failed says so in the step's words. Each line
+/// person asked, the steps ticking off, and Cancel until home has the code. Once the session is there the rows fold into one line; a move that failed says so in the step's words. Each line
 /// stands as the timeline's notices do: its mark at the column's side, its words where theirs are.
 struct SandboxMoveRows: View {
     let flow: SandboxFlow
@@ -47,13 +46,8 @@ struct SandboxMoveRows: View {
             // Rows land as the steps are reached.
             ForEach(flow.lines.filter { $0.mark != .waiting }) { step in
                 row(step)
-                if step.id == .signingIn, step.mark == .needsYou {
-                    // Under the step's words, past its 13 pt mark and the row's 8 pt gap.
-                    SandboxSignInView(step: flow, width: 432).padding(.leading, Theme.size(21)).padding(.top, Theme.size(5))
-                }
             }
-            // One Cancel: the sign-in step's own, once it has one.
-            if flow.canCancel, !(flow.needsYou && flow.signIn.map(SandboxSignInView.drawsCancel) == true) {
+            if flow.canCancel {
                 HStack {
                     Spacer()
                     ActionButton(title: SandboxStartWords.cancel, key: "Esc", prominent: false, id: "session.move.cancel", action: flow.cancel)
@@ -95,7 +89,6 @@ struct SandboxMoveRows: View {
         case .done: check
         case .running: ProgressView().controlSize(.small).scaleEffect(0.6)
         case .waiting: EmptyView()
-        case .needsYou: StateIcon(status: .blocked)
         }
     }
 }

@@ -28,8 +28,8 @@ public enum Wire {
     static let startModeMinor: UInt32 = 88
     /// First daemon minor that can make an account the one new starts use without moving running sessions to it.
     static let newSessionsOnlyMinor: UInt32 = 91
-    /// First daemon minor that begins a session in a sandbox and moves it there and back, signed in by the person.
-    public static let sandboxStartMinor: UInt32 = 100
+    /// First daemon minor that begins a session in a sandbox and moves it there and back, on the account it has at home.
+    public static let sandboxStartMinor: UInt32 = 102
     public static let workspaceMinor: UInt32 = 101
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
@@ -3085,11 +3085,9 @@ public enum ClientMessage: Sendable {
     case signInAccount(requestID: String, accountID: String, inApp: Bool = false, method: String? = nil)
     case submitAccountLoginCode(requestID: String, code: String)
     case cancelAccountLogin(requestID: String)
-    /// Minor 96, a sandbox's daemon only: signs `agent` in with its own flow. Every device is told where it stands
-    /// as `sandbox_sign_in`. `again` asks for a new sign-in of an agent already signed in.
-    case sandboxSignIn(agent: String, again: Bool)
-    case sandboxSignInCode(SandboxSignInCode)
-    case cancelSandboxSignIn
+    /// Minor 102, to a session's home: gives the sandbox the session is in its agent's sign-in again. Answered
+    /// `move_state`, `active` once the sandbox has it.
+    case signInSandbox(moveID: String, sessionUID: String, reach: SandboxReach)
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
     /// (`accounts_in_use` while a session runs on it, `accounts_unavailable` when it could not be signed out).
     case removeAccount(requestID: String, accountID: String)
@@ -3178,68 +3176,31 @@ public enum MoveStage: String, Codable, Sendable {
     }
 }
 
-/// The code Claude's page showed, carried to the sign-in's prompt and never kept: it prints as nothing in any
-/// description, log or dump of a message.
-public struct SandboxSignInCode: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    let value: String
-    public init(_ value: String) { self.value = value }
-    public var customMirror: Mirror { Mirror(self, children: []) }
-    public var description: String { "<redacted>" }
-    public var debugDescription: String { "<redacted>" }
-}
-
+/// How the sign-in a sandbox was given stands: home gave it a new one, it works and home has a newer one to give, or its
+/// agent was refused with it.
 public enum SandboxSignInStep: String, Decodable, Equatable, Sendable {
-    case waiting, checking, signedIn = "signed_in", failed, cancelled, expired
+    case signedIn = "signed_in", due, expired
+
+    /// A word this build does not know asks nothing.
+    public init(from decoder: Decoder) throws {
+        self = SandboxSignInStep(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .signedIn
+    }
 }
 
-/// How a sandbox's sign-in stands (minor 96): what a device draws, whichever device it is. `link` is where the person
-/// signs in in their own browser; `userCode` is Codex's one-time code, entered there; `needsCode` says Claude waits for
-/// the code its page shows; `secondsLeft` was the time left on a code that expires when this was sent; `message` is
-/// the agent's own words for a refusal.
+/// The sign-in of a sandbox's agent (minor 102), told to every device of the sandbox.
 public struct SandboxSignInState: Decodable, Equatable, Sendable {
     public let agent: String
     public let step: SandboxSignInStep
-    public let link: URL?
-    public let userCode: String?
-    public let needsCode: Bool
-    public let secondsLeft: Int?
-    public let email: String?
-    public let message: String?
 
-    public init(agent: String, step: SandboxSignInStep, link: URL? = nil, userCode: String? = nil, needsCode: Bool = false,
-                secondsLeft: Int? = nil, email: String? = nil, message: String? = nil) {
+    public init(agent: String, step: SandboxSignInStep) {
         self.agent = agent
         self.step = step
-        self.link = link
-        self.userCode = userCode
-        self.needsCode = needsCode
-        self.secondsLeft = secondsLeft
-        self.email = email
-        self.message = message
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case agent, step, link, email, message
-        case userCode = "user_code"
-        case needsCode = "needs_code"
-        case secondsLeft = "seconds_left"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        agent = try c.decode(String.self, forKey: .agent)
-        step = try c.decode(SandboxSignInStep.self, forKey: .step)
-        link = try c.decodeIfPresent(URL.self, forKey: .link)
-        userCode = try c.decodeIfPresent(String.self, forKey: .userCode)
-        needsCode = try c.decodeIfPresent(Bool.self, forKey: .needsCode) ?? false
-        secondsLeft = try c.decodeIfPresent(Int.self, forKey: .secondsLeft)
-        email = try c.decodeIfPresent(String.self, forKey: .email)
-        message = try c.decodeIfPresent(String.self, forKey: .message)
     }
 }
 
 /// Where a move stands (minor 94): `root` and `cwd` with `claimed`, home's state root and the session's folder, the
-/// paths a sandbox's daemon and its code take; `reason`, the words of `failed` and of a refusal.
+/// paths a sandbox's daemon and its code take; `reason`, the words of `failed` and of a refusal; `allowAccount`, with a
+/// refusal, the Claude account the person has yet to allow in sandboxes (minor 102).
 public struct MoveState: Decodable, Equatable, Sendable {
     struct Usage: Decodable, Equatable, Sendable {
         let month: String
@@ -3257,9 +3218,12 @@ public struct MoveState: Decodable, Equatable, Sendable {
     public let reason: String?
     public let root: String?
     public let cwd: String?
+    public let allowAccount: String?
 
     public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
-                root: String? = nil, cwd: String? = nil, epoch: UInt64? = nil, parts: Int? = nil, data: String? = nil) {
+                root: String? = nil, cwd: String? = nil, epoch: UInt64? = nil, parts: Int? = nil, data: String? = nil,
+                allowAccount: String? = nil) {
+        self.allowAccount = allowAccount
         self.parts = parts
         digest = nil
         self.data = data
@@ -3278,6 +3242,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
         case stage
         case sessionUID = "session_uid"
         case reason, root, cwd, usage, epoch, parts, digest, data
+        case allowAccount = "allow_account"
     }
 }
 
@@ -3357,7 +3322,6 @@ extension ClientMessage: Encodable {
         case trust
         case accountID = "account_id"
         case newSessionsOnly = "new_sessions_only"
-        case again
         case attachments
         case uploadID = "upload_id"
         case size
@@ -3664,15 +3628,13 @@ extension ClientMessage: Encodable {
         case .cancelAccountLogin(let requestID):
             try c.encode("cancel_account_login", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
-        case .sandboxSignIn(let agent, let again):
-            try c.encode("sandbox_sign_in", forKey: .type)
-            try c.encode(agent, forKey: .agent)
-            if again { try c.encode(true, forKey: .again) }
-        case .sandboxSignInCode(let code):
-            try c.encode("sandbox_sign_in_code", forKey: .type)
-            try c.encode(code.value, forKey: .code)
-        case .cancelSandboxSignIn:
-            try c.encode("cancel_sandbox_sign_in", forKey: .type)
+        case .signInSandbox(let moveID, let uid, let reach):
+            try c.encode("sign_in_sandbox", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
+            try c.encode(uid, forKey: .sessionUID)
+            try c.encode(reach.address.absoluteString, forKey: .address)
+            try c.encode(reach.headers, forKey: .headers)
+            try c.encode(reach.secret, forKey: .secret)
         case .removeAccount(let requestID, let accountID):
             try c.encode("remove_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)

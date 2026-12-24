@@ -47,13 +47,9 @@ public struct SandboxMove: Sendable {
     let budget: SandboxBudget
     let home: Home
     let records: Records
-    /// Told what each sign-out before a delete came to (minor 96): one line when it was not confirmed.
-    let signedOut: @Sendable (SandboxSignOut.Result) -> Void
 
     public init(provider: SandboxProvider, client: any SandboxClient, records: Records = .synced,
-                budget: SandboxBudget? = nil, signedOut: @escaping @Sendable (SandboxSignOut.Result) -> Void = { _ in },
-                home: @escaping Home) {
-        self.signedOut = signedOut
+                budget: SandboxBudget? = nil, home: @escaping Home) {
         self.budget = budget ?? .current(for: provider)
         self.provider = provider
         self.client = client
@@ -68,15 +64,11 @@ public struct SandboxMove: Sendable {
     /// Move `session` out to a new sandbox of `size`, or begin `start` in one, named `place` at home. The record of
     /// the sandbox, kept in the synced store before anything is sent; its secret never leaves the device but to home
     /// and the sandbox.
-    /// `made` runs once the sandbox exists and its record is kept, before anything is installed in it or signed in
-    /// (minor 100): a session an agent started answers its call there, never waiting for the person.
-    /// `signIn` runs once the sandbox's daemon is up, before the move: it signs the agent in (minor 96) and throws
-    /// when the person cancels or it fails, which gives up the move and deletes the sandbox, the session left at home;
-    /// a Cancel on another device that home took first deleted the sandbox already.
+    /// `reached` hears each step as it begins: `configuring` once the sandbox exists and its record is kept, before
+    /// anything is installed in it, and `sending` before home sends.
     public func out(session: String?, start: SandboxStart? = nil, place: String, size: SandboxSize, homeName: String?,
                     moveID: String = SandboxMove.newID(),
-                    made: @Sendable () async -> Void = {},
-                    signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void = { _, _ in }) async throws -> SandboxRecord {
+                    reached: @Sendable (SandboxFlow.Step) async -> Void = { _ in }) async throws -> SandboxRecord {
         guard budget.seconds(cpus: size.cpus) > 0 else {
             throw Failure.refused("The monthly cap has been reached.")
         }
@@ -97,10 +89,10 @@ public struct SandboxMove: Sendable {
                                    home: homeName, secret: secret, root: root)
         do {
             try records.save(record)
-            await made()
+            await reached(.configuring)
             _ = try await client.command(Self.paths(root: root, folder: cwd), in: box)
             try await client.startCCD(in: box, sessionID: uid, secret: secret, root: root)
-            try await signIn(box, record)
+            try Task.checkCancellation()
         } catch {
             // A Cancel can be the task's own cancelling, which fails every await in it: the give-up is a task of its own.
             // One home no longer knows was given up by another device's Cancel, which deletes the sandbox: only one the
@@ -109,10 +101,11 @@ public struct SandboxMove: Sendable {
                 let said = try? await home(.cancelMove(moveID: moveID))
                 var gone = false
                 if said?.stage == .unknown { gone = await !stillThere(record) }
-                if !gone { await discard(record, box: box) }
+                if !gone { await delete(record) }
             }.value
             throw error
         }
+        await reached(.sending)
         do {
             try await run(moveID: moveID, direction: .out, record: record, box: box)
         } catch Failure.stoppedShort(_, let reason) {
@@ -249,9 +242,9 @@ public struct SandboxMove: Sendable {
         case .home:
             guard let usage = ran.usage else { throw SandboxError.invalidResponse }
             try SandboxBudget.record(month: usage.month, vcpuMS: usage.vcpu_ms, for: record)
-            await discard(record, box: box)
+            await delete(record)
         case .failed, .cancelled:
-            if direction == .out { await discard(record, box: box) }
+            if direction == .out { await delete(record) }
             throw Failure.refused(ran.reason ?? "The move failed; the session is where it was.")
         default:
             throw Failure.stoppedShort(moveID: moveID, reason: ran.reason ?? "The move stopped before it finished.")
@@ -265,14 +258,7 @@ public struct SandboxMove: Sendable {
         guard said.stage == .cancelled else {
             throw Failure.stoppedShort(moveID: moveID, reason: said.reason ?? "The move could not be cancelled.")
         }
-        if direction == .out { await discard(record, box: nil) }
-    }
-
-    /// Signs the agents out, bounded, then deletes: a sign-out that fails or is unconfirmed is said and never stops the
-    /// delete.
-    func discard(_ record: SandboxRecord, box: ActiveSandbox?) async {
-        signedOut(await SandboxSignOut.run(client: client, id: record.id, box: box))
-        await delete(record)
+        if direction == .out { await delete(record) }
     }
 
     /// Deletes the sandbox and forgets its record. One the provider no longer has is deleted already. Any other failure

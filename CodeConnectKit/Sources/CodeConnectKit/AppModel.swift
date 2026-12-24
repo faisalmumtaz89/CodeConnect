@@ -216,12 +216,14 @@ public final class AppModel {
     @ObservationIgnored var onSessions: (() -> Void)?
     /// The sessions this daemon's list named before its latest one, and names no longer.
     @ObservationIgnored private(set) var leftTheList: Set<String> = []
+    /// Called when a sandbox says where its agent's sign-in stands, and when a computer's accounts change.
+    @ObservationIgnored var onSignIns: (() -> Void)?
     /// Called with the sandboxes this device is to make for a `sessions_start` card it answered (minor 100).
     @ObservationIgnored var onStartedChildren: ((String, [StartedChild]) -> Void)?
     /// Called when a started session this sandbox serves finishes its turn: it is to come home.
     @ObservationIgnored var onChildFinished: ((String) -> Void)?
     /// Why a reply to a session in a sandbox cannot go, in the words of its reply box: it moves between places, its
-    /// sandbox is at its cap, or its agent must sign in again; nil when it can.
+    /// sandbox is at its cap, or its agent's sign-in ran out; nil when it can.
     @ObservationIgnored var sandboxWait: ((String) -> String?)?
     /// The words of a session in a sandbox's reply box while it is paused, at its cap or waiting for a sign-in.
     @ObservationIgnored var sandboxPrompt: ((String) -> String?)?
@@ -2778,10 +2780,14 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount, .sandboxSignIn:
+            onSignIns?()
+        case .sandboxSignIn:
+            // Kept by the connection.
+            onSignIns?()
+        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount:
             // The same again: `listFolderTrust`, `setFolderTrust` and
             // `forgetFolderTrust`, the accounts requests (answered or refused) and the GitHub account's
-            // read, each await their reply by id; a sandbox's sign-in is kept by its connection.
+            // read, each await their reply by id.
             break
         case .error("projects_unavailable", let message):
             projectsProblem = message

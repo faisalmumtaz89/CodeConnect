@@ -241,6 +241,8 @@ where
         | ClientMessage::WorkspaceMove(protocol::ws::WorkspaceMove { move_id, .. })
         | ClientMessage::WorkspaceControl { move_id, .. }
         | ClientMessage::SandboxReach(protocol::ws::SandboxReach { move_id, .. })
+        | ClientMessage::SignInSandbox { move_id, .. }
+        | ClientMessage::SandboxCredential { move_id, .. }
         | ClientMessage::LoseMove { move_id, .. }
         | ClientMessage::RunMove { move_id, .. }
         | ClientMessage::GetMove { move_id }
@@ -297,10 +299,7 @@ where
             )
             .await?
         }
-        ClientMessage::SandboxTimer(_)
-        | ClientMessage::SandboxSignIn { .. }
-        | ClientMessage::SandboxSignInCode { .. }
-        | ClientMessage::CancelSandboxSignIn => {}
+        ClientMessage::SandboxTimer(_) => {}
         ClientMessage::OpenToolStream { .. } => anyhow::bail!("This is not a sandbox."),
         ClientMessage::Ping => send(sink, &ServerMessage::Pong).await?,
         // Not advertised (`start_session` is false): answered as a daemon below

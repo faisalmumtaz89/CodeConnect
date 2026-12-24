@@ -74,6 +74,19 @@ impl Link {
             .context("the sandbox did not answer in time")?
     }
 
+    /// [`Self::open`] for a sandbox just made, whose service may still be starting: asked until it answers.
+    pub(crate) async fn open_new(target: &Target) -> Result<Link> {
+        let end = tokio::time::Instant::now() + CONNECT_WAIT;
+        loop {
+            match Self::open(target).await {
+                Err(_) if tokio::time::Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(250)).await
+                }
+                answer => return answer,
+            }
+        }
+    }
+
     async fn connect(target: &Target) -> Result<Link> {
         let uri: http::Uri = target.address.parse().context("the sandbox's address")?;
         let tls = match uri.scheme_str() {

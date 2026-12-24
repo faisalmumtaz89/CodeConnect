@@ -47,7 +47,7 @@ public enum AgentPlaceWords {
     public static func detail(_ place: AgentPlace) -> String {
         switch place {
         case .ask: "You choose at each start"
-        case .sandbox: "Sign in once per sandbox. Works while your computers sleep"
+        case .sandbox: "Works while your computers sleep"
         case .computer: "Uses its sign-in, MCP servers and hooks. Keep it awake"
         }
     }
@@ -58,7 +58,7 @@ public enum AgentPlaceWords {
     }
     public static func detail(_ place: AgentPlace, agent: String) -> String {
         if case .computer = place { return "Uses its sign-in, MCP servers and hooks. Keep it awake" }
-        return "Sign in to \(agent) there. Works while your computers sleep"
+        return "Uses your \(agent) account. Works while your computers sleep"
     }
     public static let footnote = "Set a default in Settings › Integrations."
 }

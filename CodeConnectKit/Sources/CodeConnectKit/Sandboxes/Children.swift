@@ -4,8 +4,7 @@ import Foundation
 ///
 /// The device that answers a `sessions_start` card makes each child's sandbox. Home has already made the child's
 /// branch and worktree and claimed its move; the device answers each row as soon as its sandbox exists or the provider
-/// refuses it, so the agent's call never waits for a person, and only then signs the agent in, sends the code and
-/// starts the child there. A child comes home when its turn finished: the device says so, and the first device online
+/// refuses it, and only then sends the code and starts the child there. A child comes home when its turn finished: the device says so, and the first device online
 /// moves it, which files its report at home.
 public struct SandboxChildren: Sendable {
     let move: SandboxMove
@@ -17,12 +16,11 @@ public struct SandboxChildren: Sendable {
         self.say = say
     }
 
-    /// Make `child`'s sandbox, answering its row of the card `requestID`, sign the agent in with `signIn`, move the
-    /// child's code out, and `start` the child's agent in the sandbox. A row that cannot be made is answered in the
-    /// provider's words and the error is thrown; a sign-in the person cancels gives up the move after the row was
-    /// answered made, and home files nothing for it.
+    /// Make `child`'s sandbox, answering its row of the card `requestID`, move the child's code out, and `start` the
+    /// child's agent in the sandbox. A row that cannot be made is answered in the provider's words and the error is
+    /// thrown; one cancelled after its row was answered made gives up the move, and home files nothing for it.
     public func begin(_ child: StartedChild, requestID: String, homeName: String?,
-                      signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void,
+                      reached: @Sendable (SandboxFlow.Step) async -> Void = { _ in },
                       start: @Sendable (SandboxRecord) async throws -> Void) async throws -> SandboxRecord {
         let row = Answered(say: say, requestID: requestID, index: child.index)
         do {
@@ -32,7 +30,10 @@ public struct SandboxChildren: Sendable {
             let size = try SandboxSize(provider: move.provider, terms: child.size)
             let record = try await move.out(session: nil, start: SandboxStart(cwd: child.cwd, agent: child.agent),
                                             place: child.place, size: size, homeName: homeName, moveID: child.moveID,
-                                            made: { await row.answer(nil) }, signIn: signIn)
+                                            reached: { step in
+                                                if step == .configuring { await row.answer(nil) }
+                                                await reached(step)
+                                            })
             try await start(record)
             return record
         } catch {

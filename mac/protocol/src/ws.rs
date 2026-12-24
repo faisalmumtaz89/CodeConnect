@@ -929,21 +929,24 @@ pub enum ClientMessage {
 
     /// Minor 95. Only a start or wake supplies a new allowance.
     SandboxTimer(SandboxTimer),
-    /// Minor 96, a sandbox's daemon only. Signs `agent` in on this sandbox with its own flow, approved by the person
-    /// in their own browser, and answers with [`ServerMessage::SandboxSignIn`], pushed to every device as it goes.
-    /// A sign-in already going is the one every device sees; one already signed in answers `signed_in` with its email
-    /// unless `again` asks for a new sign-in (Try Again, Sign In Again).
-    SandboxSignIn {
+    /// Minor 102, to the session's home. The sandbox a session is in, whose agent needs its sign-in again
+    /// ([`ServerMessage::SandboxSignIn`]): home sends it the account's. Answered with [`ServerMessage::MoveState`],
+    /// `active` once the sandbox has it, or `failed` with why.
+    SignInSandbox {
+        move_id: String,
+        session_uid: String,
+        address: String,
+        headers: std::collections::BTreeMap<String, String>,
+        secret: String,
+    },
+    /// Minor 102, from home to its session's sandbox. What `agent` runs on there: Codex's login file with the token
+    /// that renews it left blank, or Claude Code's token for a year. Answered with [`ServerMessage::MoveState`],
+    /// `active`, or `failed` when it is the one the agent was refused with.
+    SandboxCredential {
+        move_id: String,
         agent: crate::agent::AgentKind,
-        #[serde(default)]
-        again: bool,
+        credential: crate::secret::Redacted,
     },
-    /// Minor 96. The code Claude's page showed, carried only to the prompt waiting for it, never kept.
-    SandboxSignInCode {
-        code: crate::secret::Redacted,
-    },
-    /// Minor 96. Ends the sign-in going, leaving no credential on the sandbox.
-    CancelSandboxSignIn,
     Ping,
 }
 
@@ -1263,8 +1266,8 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_code: Option<crate::secret::Redacted>,
     },
-    /// Minor 96. Where the sandbox's sign-in stands, pushed to every device of a sandbox's daemon whenever it changes
-    /// and told to each at its hello while one is going.
+    /// Minor 102. Where the sign-in a sandbox was given stands, told to each of its devices at its hello and whenever it
+    /// changes.
     SandboxSignIn(SandboxSignInState),
     /// Every account, oldest first, and the one each agent's starts use. The answer to
     /// [`ClientMessage::ListAccounts`], [`ClientMessage::AddAccount`], [`ClientMessage::ActivateAccount`],
@@ -1401,6 +1404,9 @@ pub enum ServerMessage {
         /// Final reading on release and on the corresponding move home.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SandboxUsage>,
+        /// With `failed`: the Claude account the person has yet to allow in sandboxes (minor 102).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_account: Option<String>,
     },
     /// The sandboxes the device that answered the `sessions_start` card `request_id` is to make (minor 100), one per
     /// row that names a place, each its child's move already claimed at home under `move_id`. The device claims it
@@ -1444,6 +1450,7 @@ impl ServerMessage {
             digest: None,
             epoch: None,
             usage: None,
+            allow_account: None,
         }
     }
 
@@ -1839,7 +1846,14 @@ pub struct AgentAccount {
     /// The verified address kept with the account, including while signed out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// The person allowed this Claude account in sandboxes ([`SANDBOXES`], minor 102). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxes: bool,
 }
+
+/// [`ClientMessage::SignInAccount`]'s `method` that allows a Claude account in sandboxes for a year (minor 102). Its own
+/// sign-in stays as it is.
+pub const SANDBOXES: &str = "sandboxes";
 
 /// What an agent says of one of its accounts, read from it on demand (Codex: `account/read` and
 /// `account/rateLimits/read` in that account's home) and kept in the computer's memory only: never stored, never
@@ -2412,45 +2426,23 @@ pub struct ChangedFiles {
     pub complete: bool,
 }
 
-/// How a sandbox's sign-in stands (minor 96).
+/// How the sign-in a sandbox was given stands (minor 102).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignInStep {
-    /// The link, and for Claude a code to bring back, or for Codex a code to enter on its page, wait on the person.
-    Waiting,
-    /// The code was sent to Claude, which is checking it.
-    Checking,
+    /// Home gave the sandbox a new one.
     SignedIn,
-    /// The agent did not accept it, or it ran out: its words, and Try Again.
-    Failed,
-    Cancelled,
-    /// The agent was refused (401) or its sign-in reached its end date: the session is paused until a new sign-in.
+    /// It works, and home has a newer one to give.
+    Due,
+    /// The agent was refused with it: the session waits for a new one.
     Expired,
 }
 
-/// The sign-in step's data: what a device draws, whichever device it is.
+/// The sign-in of a sandbox's agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSignInState {
     pub agent: crate::agent::AgentKind,
     pub step: SignInStep,
-    /// Where the person signs in, in their own browser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link: Option<crate::secret::Redacted>,
-    /// Codex's one-time code, entered on its page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_code: Option<crate::secret::Redacted>,
-    /// Claude waits for a code brought back with [`ClientMessage::SandboxSignInCode`].
-    #[serde(default)]
-    pub needs_code: bool,
-    /// Time left on a code that expires (Codex's fifteen minutes), when this was sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seconds_left: Option<u64>,
-    /// The account approved, once signed in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    /// The agent's own words for a refusal or a failure.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
 }
 
 /// A sandbox's daemon on [`ServerMessage::HelloAck`] (minor 92): the session it serves and whether each thing a
@@ -4019,10 +4011,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 100,
             "Sessions an agent starts in sandboxes are minor 100"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 101,
+            "A sandbox serving the checkout alone is minor 101"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            101,
-            "A sandbox serving the checkout alone is minor 101"
+            102,
+            "A sandbox's agent running on its session's account at home is minor 102"
         );
     }
 
@@ -5218,6 +5214,7 @@ mod tests {
                 facts_pending: false,
                 facts: None,
                 email: None,
+                sandboxes: false,
             }],
             active: vec![ActiveAccount {
                 agent: crate::agent::AgentKind::Codex,
@@ -5254,6 +5251,7 @@ mod tests {
             facts_pending: false,
             facts: None,
             email: None,
+            sandboxes: false,
         };
         assert_eq!(
             serde_json::to_value(&known).unwrap(),
@@ -5298,6 +5296,7 @@ mod tests {
                 facts_pending: false,
                 facts: Some(facts.clone()),
                 email: Some("work@example.test".into()),
+                sandboxes: false,
             }],
             active: Vec::new(),
             settings: Vec::new(),

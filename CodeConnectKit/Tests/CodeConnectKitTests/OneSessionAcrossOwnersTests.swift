@@ -152,7 +152,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(young, .unknown)
         XCTAssertTrue(forgotten.isEmpty)
         let abandoned = await machines.standing(of: uid, record: remote)
-        XCTAssertEqual(abandoned, .workspaceHome)
+        XCTAssertEqual(abandoned, .atHome)
         XCTAssertEqual(forgotten, [uid])
         a.connection.sendStub = { [weak a] frame in
             guard case .sessions = frame else { return }
@@ -946,7 +946,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         home.connection.injectForTesting(listing(out, lastSeq: 0))
         XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [record])
         XCTAssertEqual(machines.sandboxesToLink(record: { _ in nil }), [], "no record of its sandbox on this device")
-        machines.flows[uid] = .fixture(step: .signingIn, job: .moveOut(session: uid))
+        machines.flows[uid] = .fixture(step: .configuring, job: .moveOut(session: uid))
         XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [], "its move links it")
         machines.flows[uid] = nil
         _ = try sandbox(of: machines)
@@ -973,7 +973,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
     // MARK: - What a session in a sandbox waits on
 
-    private let refused = SandboxSignInState(agent: "claude", step: .expired, message: "401")
+    private let refused = SandboxSignInState(agent: "claude", step: .expired)
 
     /// **A paused or waking sandbox's session opens from its sandbox's model.** Its link lists nothing while it is not
     /// connected, and the session's home lists it as a copy, so no model writes it; the screen with the reply that wakes it
@@ -1266,8 +1266,9 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     }
 
     /// **A session reads its standing from the link this device holds to its sandbox** (C10, C13, C14): paused and woken, at
-    /// the cap, or with its agent's sign-in refused; its row waits on the person for a sign-in and stops at the cap, a
-    /// reply is held only by the cap and the sign-in, and the box says what to do. A session with no link says nothing.
+    /// the cap, or with its agent's sign-in run out and its home off; its row waits on the person for the sign-in and stops
+    /// at the cap, a reply is held only by the cap and the sign-in, and the box says what to do. A session with no link
+    /// says nothing.
     /// Must-fail: a standing read from the home's model instead of the sandbox's link says nothing of any of it.
     func testASessionReadsWhatItWaitsOnFromItsSandboxLink() throws {
         let (machines, _) = machines()
@@ -1293,12 +1294,83 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(sandbox.sendBlockedReason(for: uid, draft: "go"), "Raise the cap or move the session to carry on")
         XCTAssertEqual(try row().status, .failed)
 
-        sandbox.connection.simulateSandboxForTesting(paused: true, signIn: refused)
-        XCTAssertEqual(machines.sandboxWait(for: uid), "Sign in again to carry on")
+        sandbox.connection.simulateSandboxForTesting(signIn: refused)
+        XCTAssertNil(machines.standing(session: uid), "its home, on, gives it a new one")
+        home.connection.setPhaseForTesting(.waiting(until: Date().addingTimeInterval(30), reason: "offline"))
+        XCTAssertEqual(machines.standing(session: uid)?.signIn, .homeOff)
+        XCTAssertEqual(machines.sandboxWait(for: uid), "Turn on studio.tail1234.ts.net to carry on")
         XCTAssertEqual(try row().status, .blocked)
 
         sandbox.connection.simulateSandboxForTesting(signIn: SandboxSignInState(agent: "claude", step: .signedIn))
-        XCTAssertNil(machines.standing(session: uid), "signed in again, it carries on")
+        XCTAssertNil(machines.standing(session: uid), "with a new sign-in, it carries on")
+    }
+
+    /// **A sandbox whose agent's sign-in is due or refused gets a new one from its session's home, asked once** (minor 102):
+    /// any device that reaches both hands home the way to the sandbox. It is asked again only when a link, the sign-in's
+    /// standing or home's accounts change. Nothing is shown while home is asked, nor for one only due; home's reason is,
+    /// and goes with the answer that ends it. Must-fail: a device that never asks leaves the agent refused for ever.
+    func testASandboxsSignInIsRenewedByItsHomeOnce() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        sandbox.connection.startSandbox(
+            sandboxRecord("sbx-1"), client: SandboxWakeOnReplyTests.Provider(said: SandboxWakeOnReplyTests.Said()), wake: true,
+            budget: { SandboxBudget(used: 0) }, keepQuietAt: { _ in })
+        sandbox.connection.simulateSandboxForTesting()
+        var asked: [SandboxReach] = []
+        var answer = MoveState(moveID: "", stage: .active)
+        home.connection.sendStub = { [weak home] frame in
+            guard case .signInSandbox(let id, let session, let reach) = frame else { return }
+            XCTAssertEqual(session, self.uid)
+            asked.append(reach)
+            let said = MoveState(moveID: id, stage: answer.stage, reason: answer.reason, allowAccount: answer.allowAccount)
+            Task { @MainActor in home?.connection.injectForTesting(.moveState(said)) }
+        }
+        func accounts(allowed: Bool) throws {
+            home.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(#"""
+                {"type":"accounts","active":[{"agent":"claude","account_id":"acct"}],
+                 "accounts":[{"id":"acct","agent":"claude","label":"a","signed_out":false,"signing_in":false,"sandboxes":\#(allowed)}]}
+                """#.utf8)))
+        }
+        func says(_ step: SandboxSignInStep) {
+            sandbox.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(agent: "claude", step: step)))
+        }
+        await until {
+            sandbox.connection.simulateConnectedForTesting()
+            return sandbox.connection.sandboxReach != nil
+        }
+
+        try accounts(allowed: true)
+        says(.due)
+        await until { asked.count == 1 }
+        XCTAssertEqual(asked.first?.secret, sandboxRecord("sbx-1").secret)
+        XCTAssertNil(machines.standing(session: uid), "one only due shows nothing")
+        machines.reconcileSandboxes()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(asked.count, 1, "nothing changed")
+        says(.signedIn)
+
+        answer = MoveState(moveID: "", stage: .failed, reason: "Allow it.", allowAccount: "acct")
+        try accounts(allowed: false)
+        says(.expired)
+        await until { machines.standing(session: uid)?.signIn != nil }
+        XCTAssertEqual(machines.standing(session: uid)?.signIn, .allow(account: "acct"))
+        XCTAssertEqual(asked.count, 2)
+
+        answer = MoveState(moveID: "", stage: .active)
+        try accounts(allowed: true)
+        await until { asked.count == 3 }
+        XCTAssertNil(machines.standing(session: uid), "allowed, home gives the new sign-in")
+        says(.signedIn)
+        XCTAssertNil(machines.standing(session: uid))
+
+        live(home, minor: Wire.sandboxStartMinor - 1)
+        says(.expired)
+        await until { machines.standing(session: uid)?.signIn != nil }
+        XCTAssertEqual(machines.standing(session: uid)?.signIn, .refused("Update CodeConnect on studio.tail1234.ts.net, then send your message again."))
+        XCTAssertEqual(asked.count, 3)
     }
 
     /// **A card on a paused sandbox says the sandbox is paused** (C10): a card that waits past the quiet time lets the
@@ -1559,7 +1631,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         let leaving = #"{"at":"home","here":true,"moving":"out","move_id":"m-out","epoch":0,"going_to":"E2B"}"#
         let returning = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
         for (place, taken) in [(leaving, ["home cancel m-out", "home delete \(uid)"]),
-                               (returning, ["home cancel m-home", "wake sbx-1", "sign out", "delete sbx-1", "home takes it back", "home delete \(uid)"])] {
+                               (returning, ["home cancel m-home", "delete sbx-1", "home takes it back", "home delete \(uid)"])] {
             for running in [false, true] {
                 let (machines, _) = machines()
                 let home = machines.models[0]
@@ -1622,14 +1694,13 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     /// **A session starting in a sandbox reads as a start on a computer reads, in the sandbox, whenever home lists it**: a
     /// start on a computer is listed `starting` and reads Running on that computer, so this one reads Running in E2B from the
     /// claim on, titled by its first message, never on its home computer and never as a session whose link
-    /// is lost. A device that does not begin it links its sandbox all along, only attaching while home writes it (the
-    /// daemon there is the beginning device's to start). Must-fail: 0.19.71's home lists it ended at home, untitled, until
+    /// is lost. A device that does not begin it links its sandbox once the session is there. Must-fail: 0.19.71's home lists it ended at home, untitled, until
     /// the flip and ended in E2B after it, which reads as over on its home computer, then in E2B.
     func testASessionStartingInASandboxReadsRunningInIt() throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
-        for (moment, attachesOnly) in [("claimed", true), ("flipped", false)] {
+        for (moment, starting) in [("claimed", true), ("flipped", false)] {
             let summary = try sandboxStart(moment)
             let record = SandboxRecord(
                 provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: summary.sessionUID, home: "Studio", secret: "s")
@@ -1638,8 +1709,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             XCTAssertEqual(row.status, .running, moment)
             XCTAssertEqual(row.summary.sandboxProvider, "E2B", moment)
             XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
-            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
-            XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
+            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), starting ? [] : [record], moment)
+            XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), starting, moment)
             // Never a lost link; while it starts a reply waits for it: home refuses a change to a session
             // whose move is under way ("This session is moving."), and to its copy once the sandbox has it.
             XCTAssertEqual(

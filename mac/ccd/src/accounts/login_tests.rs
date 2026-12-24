@@ -1696,6 +1696,118 @@ exit 0
     assert!(test.store.accounts().unwrap().is_empty());
 }
 
+/// **Allowing Claude Code in sandboxes keeps a token beside the account and leaves its sign-in as it is.** The stand-in
+/// says and does what `claude setup-token` 2.1.358 did against a stand-in sign-in service: it needs a terminal, takes the
+/// pasted code with a Return, prints the token once and ends; after a refused code it says why and waits.
+#[tokio::test]
+async fn allowing_claude_in_sandboxes_keeps_a_token_beside_the_account() {
+    let _env = crate::ProcessEnvRead::take();
+    let mut test = Login::new();
+    let account = test.add().await;
+    let setup = test.dir.join("setup-claude");
+    std::fs::write(
+        &setup,
+        r#"#!/bin/bash
+[ "$*" = setup-token ] && [ -t 0 ] && [ -t 1 ] || exit 2
+stty raw -echo
+echo "$CLAUDE_CONFIG_DIR" >> "$(dirname "$0")/setups"
+printf 'https://claude.ai/oauth/authorize?abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\r\n\r\nPaste code here if prompted > '
+code=$(/usr/bin/perl -e '$/ = "\r"; $_ = <STDIN>; chomp; print')
+if [ "$code" != 'good#state' ]; then
+  printf "\r\nOAuth error: That code wasn't accepted. Sign in again to get a new code.\r\nPress Enter to retry"
+  sleep 30
+fi
+printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_token-value\r\n\r\nStore this token securely.\r\n'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o700)).unwrap();
+    test.claude = setup;
+    let listed = |reply: &ServerMessage| match reply {
+        ServerMessage::Accounts { accounts, .. } => accounts[0].sandboxes,
+        other => panic!("{other:?}"),
+    };
+    assert!(sandboxes::token(&account.id).is_none());
+    for (code, allowed) in [("bad#state", false), ("good#state", true)] {
+        let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+        let (mut input, flow) = LoginInput::new("r".into(), send, false);
+        let ask = ClientMessage::SignInAccount {
+            request_id: "r".into(),
+            account_id: account.id.clone(),
+            method: Some(protocol::ws::SANDBOXES.into()),
+            in_app: true,
+        };
+        let login = staged_login(
+            &test.store,
+            &test.signs,
+            &test.env,
+            test.agents(),
+            ask,
+            Duration::from_secs(20),
+            Some(flow),
+        );
+        let person = async {
+            let shown = recv.recv().await;
+            assert!(
+                matches!(&shown, Some(ServerMessage::AccountLoginStarted { needs_code: true, link, .. })
+                    if link.expose().ends_with("KLMNOPQ")),
+                "{shown:?}"
+            );
+            input.submit(code.to_owned().into());
+        };
+        let (reply, ()) = tokio::join!(login, person);
+        if allowed {
+            assert!(listed(&reply), "{reply:?}");
+        } else {
+            let ServerMessage::AccountsRefused { message, .. } = &reply else {
+                panic!("{reply:?}");
+            };
+            assert_eq!(
+                message,
+                "That code wasn't accepted. Sign in again to get a new code."
+            );
+        }
+        let kept = sandboxes::token(&account.id).map(|token| token.expose().to_owned());
+        assert_eq!(
+            kept.as_deref(),
+            allowed.then_some("sk-ant-oat01-fixture_token-value")
+        );
+    }
+    let path = protocol::root_dir()
+        .join("sandbox-tokens")
+        .join(&account.id);
+    assert_eq!(protocol::fsperm::mode_of(&path).unwrap(), 0o600);
+    let folders = std::fs::read_to_string(test.dir.join("setups")).unwrap();
+    assert_eq!(folders.lines().count(), 2);
+    for folder in folders.lines() {
+        assert!(
+            !Path::new(folder).exists(),
+            "its own home is gone: {folder}"
+        );
+    }
+    assert_eq!(
+        test.store.accounts().unwrap(),
+        std::slice::from_ref(&account)
+    );
+    test.claude = test.dir.join("stand-in-claude");
+    assert_eq!(
+        test.status(&account).await.as_deref(),
+        Some("one@example.test")
+    );
+    // A year on, it is asked again.
+    let year = std::time::SystemTime::now() - Duration::from_secs(366 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(year)
+        .unwrap();
+    assert!(sandboxes::token(&account.id).is_none());
+    let gone = remove_row(&test.store, &account, "r".into());
+    assert!(matches!(gone, ServerMessage::Accounts { .. }), "{gone:?}");
+    assert!(!path.exists(), "it goes with the account");
+}
+
 #[tokio::test]
 async fn a_failed_usage_read_logs_only_the_suffix_and_reason() {
     const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";

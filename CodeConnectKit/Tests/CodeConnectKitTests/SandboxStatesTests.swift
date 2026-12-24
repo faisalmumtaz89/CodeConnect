@@ -1,19 +1,18 @@
 import XCTest
 @testable import CodeConnectKit
 
-/// What a session in a sandbox waits on (C10, C12, C13, C14): its words, the link's state, the timeline's notices, and
-/// signing in again, against stand-in providers and homes.
+/// What a session in a sandbox waits on (C10, C12, C13, C14): its words, the link's state and the timeline's notices,
+/// against stand-in providers and homes.
 @MainActor
 final class SandboxStatesTests: XCTestCase {
     private func standing(
-        paused: Bool = true, waking: Bool = false, capped: Bool = false, signIn: SandboxSignInState? = nil
+        paused: Bool = true, waking: Bool = false, capped: Bool = false, signIn: SandboxStanding.SignIn? = nil,
+        agent: StartAgent = .claude
     ) -> SandboxStanding {
         SandboxStanding(
-            provider: .e2b, agent: .claude, home: "lumen5090", paused: paused, waking: waking, quietAt: nil, capped: capped,
+            provider: .e2b, agent: agent, home: "lumen5090", paused: paused, waking: waking, quietAt: nil, capped: capped,
             signIn: signIn)
     }
-
-    private let expired = SandboxSignInState(agent: "claude", step: .expired, message: "401")
 
     // MARK: Words
 
@@ -26,14 +25,29 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertEqual(standing(paused: false).place, nil)
         XCTAssertEqual(standing().prompt, "Reply to wake Claude on E2B")
         XCTAssertEqual(standing(capped: true).prompt, "Raise the cap or move the session to carry on")
-        XCTAssertEqual(standing(signIn: expired).prompt, "Sign in again to carry on")
         XCTAssertEqual(SandboxStateWords.capTitle(.e2b), "E2B monthly cap reached")
         XCTAssertEqual(SandboxStateWords.capLine(.e2b), "Every E2B session is paused.")
-        XCTAssertEqual(SandboxStateWords.signInTitle(.claude), "Claude Code needs to sign in again in this sandbox")
-        XCTAssertEqual(SandboxStateWords.signInLine(.claude), "Sign In Again shows Claude’s sign-in here, on any device.")
         XCTAssertEqual(
             SandboxStateWords.capUse(SandboxBudget(cap: 500, used: 503.2), resets: Date(timeIntervalSince1970: 1_798_761_600)),
             "500 of 500 vCPU-hours · resets Jan 1")
+    }
+
+    /// **A sign-in that ran out says what gives the agent a new one**: its computer on, or Claude allowed for another year.
+    func testTheWordsOfASignInThatRanOut() {
+        for (agent, signIn, title, line, prompt) in [
+            (StartAgent.codex, SandboxStanding.SignIn.homeOff, "Codex’s sign-in ran out",
+             "Turn on lumen5090, then send your message again.", "Turn on lumen5090 to carry on"),
+            (.claude, .homeOff, "Claude Code needs your approval again",
+             "Turn on lumen5090, then allow Claude for another year.", "Turn on lumen5090 to carry on"),
+            (.claude, .allow(account: "a"), "Claude Code needs your approval again",
+             "Allow it for another year, then send your message again.", "Allow Claude again to carry on"),
+            (.codex, .refused("Codex isn’t signed in on lumen5090."), "Codex’s sign-in ran out",
+             "Codex isn’t signed in on lumen5090.", "Sign in again to carry on"),
+        ] {
+            let standing = standing(signIn: signIn, agent: agent)
+            XCTAssertEqual(standing.band, .signIn(signIn))
+            XCTAssertEqual([standing.title(.signIn(signIn)), standing.line(.signIn(signIn)), standing.prompt], [title, line, prompt])
+        }
     }
 
     /// **The reset date is the first of the provider's next month, read as the usage readings read months (UTC).**
@@ -46,19 +60,19 @@ final class SandboxStatesTests: XCTestCase {
 
     /// **A cap holds the reply and wins over a sign-in; a pause alone holds nothing.**
     func testTheCapWinsAndOnlyTheCapAndTheSignInHoldTheReply() {
-        XCTAssertEqual(standing(capped: true, signIn: expired).band, .cap)
-        XCTAssertEqual(standing(signIn: expired).band, .signIn)
+        XCTAssertEqual(standing(capped: true, signIn: .homeOff).band, .cap)
+        XCTAssertEqual(standing(signIn: .homeOff).band, .signIn(.homeOff))
         XCTAssertNil(standing().band)
         XCTAssertFalse(standing().blocksReply)
         XCTAssertTrue(standing(capped: true).blocksReply)
-        XCTAssertTrue(standing(signIn: expired).blocksReply)
+        XCTAssertTrue(standing(signIn: .homeOff).blocksReply)
     }
 
-    /// **Resume is offered on any paused sandbox but one whose agent has to sign in again; the cap turns it off and is its
+    /// **Resume is offered on any paused sandbox but one whose agent's sign-in ran out; the cap turns it off and is its
     /// only reason.** Must-fail: a cap that also states a cost says the cap twice over a button that cannot be pressed.
     func testAPausedSandboxOffersResumeAndTheCapTurnsItOff() {
         XCTAssertTrue(standing().offersResume)
-        XCTAssertFalse(standing(signIn: expired).offersResume)
+        XCTAssertFalse(standing(signIn: .homeOff).offersResume)
         XCTAssertEqual(standing().resumeTitle, "Resume")
         XCTAssertEqual(standing().resumeCost, "Resuming uses billable E2B time again.")
         XCTAssertEqual(standing().resumeHelp, "Resuming uses billable E2B time again.")
@@ -217,73 +231,5 @@ final class SandboxStatesTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "The monthly cap has been reached.")
         }
         XCTAssertEqual(log.steps, [])
-    }
-
-    // MARK: Signing in again
-
-    final class Log: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _lines: [String] = []
-        var lines: [String] { lock.withLock { _lines } }
-        func add(_ line: String) { lock.withLock { _lines.append(line) } }
-    }
-
-    private func flow(
-        _ log: Log, job: SandboxFlow.Job, answers: [String: MoveState], script: [SandboxSignInState] = [],
-        linked: SandboxStartTests.Said = SandboxStartTests.Said()
-    ) -> SandboxFlow {
-        let link = SandboxStartTests.Link(linked, script: script)
-        let doing = SandboxFlow.Doing(
-            client: { SandboxMoveTests.Provider(log: SandboxMoveTests.Log()) },
-            home: { message in
-                let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as! [String: Any]
-                let type = json["type"] as! String
-                log.add("home " + type + (json["interrupt"] as? Bool == true ? " interrupt" : ""))
-                return answers[type] ?? MoveState(moveID: "m", stage: .unknown)
-            },
-            records: .init(save: { _ in }, remove: { _ in }), job: job, link: { _ in link },
-            open: { _, _ in
-                log.add("open")
-            })
-        return SandboxFlow(provider: .e2b, agent: .claude, folder: "local-ai", home: "lumen5090", message: "", doing: doing)
-    }
-
-    private func settle(_ flow: SandboxFlow) async {
-        for _ in 0..<200 where flow.outcome == .running { try? await Task.sleep(for: .milliseconds(25)) }
-    }
-
-    /// **The agent signs in again in its woken sandbox, as a new sign-in, and the session carries on after.** Must-fail: a
-    /// sign-in that does not ask for another reads "signed in as" at once, with the refused credential still there.
-    func testSigningInAgainAsksForAnotherSignInAndOpensTheSession() async {
-        let log = Log()
-        let linked = SandboxStartTests.Said()
-        let waiting = SandboxSignInState(agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/x")!, needsCode: true)
-        let flow = flow(
-            log, job: .signInAgain(record), answers: [:],
-            script: [waiting, SandboxSignInState(agent: "claude", step: .signedIn, email: "fm@example.test")], linked: linked)
-        XCTAssertEqual(flow.kind, .signInAgain)
-        flow.begin()
-        for _ in 0..<200 where flow.signIn?.needsCode != true { try? await Task.sleep(for: .milliseconds(25)) }
-        XCTAssertTrue(flow.needsYou)
-        XCTAssertTrue(flow.canCancel)
-        flow.submit(code: "abc#def")
-        await settle(flow)
-        XCTAssertEqual(flow.outcome, .opened(session: "UID1"))
-        XCTAssertEqual(log.lines, ["open"])
-        XCTAssertEqual(linked.said, ["link open UID1", "link begin claude again", "link submit 7", "link close"])
-        XCTAssertNil(SandboxMoveWords.replyWait(flow))
-    }
-
-    func testCancellingTheSignInAgainLeavesTheSessionAsItWas() async {
-        let log = Log()
-        let flow = flow(
-            log, job: .signInAgain(record), answers: [:],
-            script: [SandboxSignInState(agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/x")!, needsCode: true)])
-        flow.begin()
-        for _ in 0..<200 where flow.signIn?.needsCode != true { try? await Task.sleep(for: .milliseconds(25)) }
-        flow.cancel()
-        await settle(flow)
-        XCTAssertEqual(flow.outcome, .cancelled)
-        XCTAssertEqual(log.lines, [], "nothing opens")
     }
 }

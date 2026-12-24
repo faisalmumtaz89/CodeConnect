@@ -1,8 +1,7 @@
 import XCTest
 
-/// Start in a sandbox: where the session runs (the destination step), the steps of the start with the sign-in step of
-/// each agent and its failures, and the ask that starts sessions in sandboxes. A pass of these alone is
-/// `testRendersSandboxStartAtLarge`.
+/// Start in a sandbox: where the session runs (the destination step), the steps of the start and its failure, and the ask
+/// that starts sessions in sandboxes. A pass of these alone is `testRendersSandboxStartAtLarge`.
 extension RenderCatalog {
     static let sandboxStart: [RenderScenario] = [
         RenderScenario(
@@ -39,25 +38,11 @@ extension RenderCatalog {
             try driver.requireExists(app.buttons["start-destination-settings"], "Set Up Sandboxes")
         },
         RenderScenario(
-            name: "sandbox-start-claude", purpose: "A start in a sandbox at Claude's sign-in, a code pasted",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_SANDBOX_START", "claude"]
+            name: "sandbox-start-sending", purpose: "A start in a sandbox: the steps done, the folder on its way",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_SANDBOX_START", "sending"]
         ) { app, driver in
-            let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
-            field.tap()
-            field.typeText("q7N2xR8fLm4k93TwZp6Hc2#c41e9a")
-            try driver.requireExists(app.buttons["sandbox-start-sign-in"], "Sign In")
-        },
-        RenderScenario(
-            name: "sandbox-start-codex", purpose: "A start in a sandbox at Codex's sign-in: the page, the code and the time left",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_SANDBOX_START", "codex"]
-        ) { app, driver in
-            try driver.requireExists(driver.text(containing: "AB12-CD34", in: app), "Codex's code")
-        },
-        RenderScenario(
-            name: "sandbox-start-refused", purpose: "A start in a sandbox whose sign-in code was refused: the agent's words and Try Again",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_SANDBOX_START", "refused"]
-        ) { app, driver in
-            try driver.requireExists(app.buttons["sandbox-start-try-again"], "Try Again")
+            try driver.requireExists(driver.text(containing: "Configured Claude Code", in: app), "the step done")
+            XCTAssertFalse(app.buttons["sandbox-start-cancel"].exists, "no Cancel once home sends")
         },
         RenderScenario(
             name: "sandbox-start-failed", purpose: "A start in a sandbox the provider refused: its words and a way back",
@@ -118,28 +103,17 @@ extension RenderCatalog {
             try driver.requireExists(app.buttons["move.confirm"], "Move")
         },
         RenderScenario(
-            name: "sandbox-move-sign-in", purpose: "A move at Claude's sign-in in the session itself, the code pasted",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "claude",
-                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
-        ) { app, driver in
-            let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
-            field.tap()
-            field.typeText("q7N2xR8fLm4k93TwZp6Hc2#c41e9a")
-            try driver.requireExists(app.buttons["sandbox-start-sign-in"], "Sign In")
-        },
-        RenderScenario(
-            name: "sandbox-start-in-session", purpose: "A start this device makes, at Claude's sign-in, on its session's own page",
+            name: "sandbox-start-in-session", purpose: "A start this device makes, on its session's own page",
             arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "start",
                         "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
         ) { app, driver in
-            try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+            try driver.requireExists(driver.text(containing: "Configuring Claude Code", in: app), "the step under way")
             try driver.requireExists(driver.text(containing: "Starting in E2B", in: app), "the header")
             try driver.requireExists(driver.text(containing: "Starting in E2B. You can reply", in: app), "the reply box")
             XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
-            XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
         },
         RenderScenario(
-            name: "sandbox-move-sending", purpose: "A move once the agent is signed in: the steps done, the code on its way",
+            name: "sandbox-move-sending", purpose: "A move: the steps done, the code on its way",
             arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_SANDBOX_MOVE", "sending",
                         "-CC_SANDBOX_MOVE_SESSION", "fx-6"]
         ) { app, driver in

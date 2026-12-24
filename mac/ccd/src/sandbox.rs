@@ -317,6 +317,7 @@ pub(crate) fn meaningful(message: &ClientMessage) -> bool {
             | TerminalResize { .. }
             | TerminalDetach { .. }
             | GetMove { .. }
+            | SandboxCredential { .. }
             | SandboxTimer(protocol::ws::SandboxTimer {
                 starts_turn: false,
                 ..
@@ -358,11 +359,6 @@ impl Timer {
     #[cfg(test)]
     pub(crate) fn cap(&mut self) {
         self.capped = true;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn signing(&self) -> bool {
-        self.sign_ins > 0
     }
 
     pub(crate) fn signing_in(&mut self, started: bool) {

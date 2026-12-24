@@ -2027,7 +2027,7 @@ shared `/tmp` is not yours to change.
   each row with `child_sandbox {request_id, index, reason?}` (no `reason`: made; a `reason`: the provider's words); an answer from a
   connection that is no paired device is handed none, and the call is told no device was there. The
   call returns when every row is answered, or when the device's connection closes first ("The device that started it
-  went offline"); a row not made leaves no child. The sign-in, the code and the child's start in its sandbox follow, and
+  went offline"); a row not made leaves no child. The code and the child's start in its sandbox follow, and
   never hold the call or `start_gate`. A session in a sandbox is not offered `sessions_start`, and a session another
   session started, while that one is still listed (not removed or archived), or one with children still open, does not
   move out. A device that sees a started session's turn

@@ -1034,6 +1034,31 @@ impl Drop for ProcessEnvRead {
     }
 }
 
+/// A test that reads what the daemon keeps once for this computer (a sandbox's sign-in): run again on its own, in a
+/// process and a home of its own, it passes there. Whether this call was the one that ran it so.
+#[cfg(test)]
+pub(crate) fn ran_alone(test: &str) -> bool {
+    const ALONE: &str = "CC_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(ALONE, "1")
+        .env("HOME", home.path())
+        .env("CODECONNECT_HOME", home.path().join("codeconnect"))
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && told.contains("1 passed"),
+        "{told}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    true
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many [`ProcessEnvRead`]s this thread holds; `phone_environment` requires one.

@@ -700,17 +700,18 @@ impl Store {
 
     /// Home: record the session `begins` that a device starts in a sandbox under `move_id`, before anything is sent:
     /// its row, ended and never run, with nothing in its log, claimed by the move, and its `title`. `mode` is the mode
-    /// it takes when it comes home. Again for the same move, nothing new.
+    /// it takes when it comes home, `account` the account and slot it runs on. Again for the same move, nothing new.
     pub(crate) fn begin_in_sandbox(
         &self,
         begins: &crate::store::SessionRow,
+        account: Option<(&str, &str)>,
         move_id: &str,
         going_to: &str,
         mode: Option<&str>,
         title: Option<&str>,
     ) -> Result<()> {
         if self
-            .begin_run(begins, &format!("move:{move_id}"), None, None)?
+            .begin_run(begins, &format!("move:{move_id}"), None, account)?
             .is_some()
         {
             return Ok(());
@@ -1376,9 +1377,9 @@ mod tests {
             agent: AgentKind::Claude,
             codex_thread_id: None,
         };
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"), None)
+        home.begin_in_sandbox(&row, None, "m-s1", "Daytona", Some("{}"), None)
             .unwrap();
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"), None)
+        home.begin_in_sandbox(&row, None, "m-s1", "Daytona", Some("{}"), None)
             .unwrap();
         assert!(home.begun_for(&uid, "m-s1").unwrap());
         assert!(home.get_session(&uid).unwrap().is_some() && home.max_seq(&uid).unwrap() == 0);
@@ -1515,7 +1516,7 @@ mod tests {
             agent: AgentKind::Codex,
             codex_thread_id: None,
         };
-        home.begin_in_sandbox(&row, "m-s1", "E2B", Some("{}"), None)
+        home.begin_in_sandbox(&row, None, "m-s1", "E2B", Some("{}"), None)
             .unwrap();
         home.freeze_out(&uid, "m-s1", None).unwrap();
         home.flip_out(&uid, "m-s1").unwrap();

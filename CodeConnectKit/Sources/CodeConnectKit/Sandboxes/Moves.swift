@@ -12,7 +12,7 @@ public enum SandboxMoveWords {
             items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
                 .init(mark: "arrow.right", words: "Sends the code, uncommitted changes included"),
                 .init(mark: "terminal", words: "\(agent.shortName) carries on there without asking"),
-                .init(mark: "person", words: "You approve \(agent.shortName)’s sign-in there once"),
+                .init(mark: "person", words: "Uses the \(agent.shortName) account it has on \(home)"),
                 .init(mark: "cloud", words: "\(StartSandboxWords.size); keeps working with this \(device.name) closed"),
             ],
             note: "Files git ignores, like .env, stay on \(home); anything running in the background stops.",
@@ -24,14 +24,14 @@ public enum SandboxMoveWords {
     /// and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`, nil when it could not be
     /// asked).
     public static func moveHomeAsk(
-        title: String, home: String, agent: StartAgent, mode: String?, working: Bool, ran: String?, stashes: Int?, workspace: Bool = false
+        title: String, home: String, agent: StartAgent, mode: String?, working: Bool, ran: String?, stashes: Int?
     ) -> AskWords {
         AskWords(
             title: "Move “\(title)” to \(home)?",
             items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
                 .init(mark: "arrow.right", words: "Brings back all the code and \(agent.shortName)’s conversation"),
                 .init(mark: "terminal", words: "\(agent.shortName) carries on there in \(mode ?? "its mode from home")"),
-                .init(mark: "trash", words: workspace ? "Deletes the sandbox" : "Signs \(agent.shortName) out and deletes the sandbox"),
+                .init(mark: "trash", words: "Deletes the sandbox"),
             ],
             note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
             cancel: "Cancel", confirm: "Move")
@@ -71,8 +71,8 @@ public enum SandboxMoveWords {
 
     public static func bringing(_ agent: StartAgent) -> String { "Bringing back the code and \(agent.shortName)’s conversation" }
     public static func broughtBack(_ agent: StartAgent) -> String { "Brought back the code and \(agent.shortName)’s conversation" }
-    public static func signsOut(_ agent: StartAgent) -> String { "Signing \(agent.shortName) out and deleting the sandbox" }
-    public static func signedOut(_ agent: StartAgent) -> String { "Signed \(agent.shortName) out and deleted the sandbox" }
+    public static let deleting = "Deleting the sandbox"
+    public static let deleted = "Deleted the sandbox"
     /// Home's copy changed while the session was away: its work came back on `branch` in a new worktree (C11).
     public static func cameBack(on branch: String) -> String { "The work came back on \(branch) in a new worktree" }
 
@@ -80,7 +80,6 @@ public enum SandboxMoveWords {
     @MainActor public static func header(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moving to \(flow.home) · you asked at \(time(flow.asked))"
-        case .signInAgain: "Signing in to \(flow.agent.shortName) · \(flow.provider.displayName)"
         case .start, .child: "Starting in \(flow.provider.displayName)"
         case .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
         }
@@ -90,7 +89,6 @@ public enum SandboxMoveWords {
     @MainActor public static func folded(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moved to \(flow.home)"
-        case .signInAgain: ""
         case .start, .child: "Started in \(flow.provider.displayName)"
         case .moveOut: "Moved to \(flow.provider.displayName)"
         }
@@ -100,16 +98,14 @@ public enum SandboxMoveWords {
     @MainActor public static func failed(_ flow: SandboxFlow, _ words: String) -> String {
         switch flow.kind {
         case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
-        case .signInAgain: "Couldn’t sign in again · \(words)"
         case .start, .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
         case .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
         }
     }
 
     /// The reply box's words while the session is starting in a sandbox or between places.
-    @MainActor public static func replyWait(_ flow: SandboxFlow) -> String? {
+    @MainActor public static func replyWait(_ flow: SandboxFlow) -> String {
         switch flow.kind {
-        case .signInAgain: nil
         case .start, .child: replyWait(startingIn: flow.provider.displayName)
         case .moveOut: replyWait(movingTo: flow.provider.displayName)
         case .moveHome: replyWait(movingTo: flow.home)
