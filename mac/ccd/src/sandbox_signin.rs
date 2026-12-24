@@ -304,14 +304,18 @@ pub(crate) fn subscribe(daemon: &Daemon) -> watch::Receiver<Option<SandboxSignIn
 }
 
 /// What Claude Code's `assistant` message says when the sign-in it holds was refused (`error: authentication_failed`,
-/// read on 2.1.337 against a model server answering 401): its words.
+/// read on 2.1.358 against a model server answering 401 and 403): its words. A request that the network or a proxy
+/// blocked carries that error too, as `request_forbidden`: the sign-in is still good.
 pub(crate) fn claude_refused(message: &Value) -> Option<String> {
-    (message["type"] == "assistant" && message["error"] == "authentication_failed").then(|| {
-        message["message"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("Claude Code was refused its sign-in.")
-            .to_string()
-    })
+    (message["type"] == "assistant"
+        && message["error"] == "authentication_failed"
+        && message["api_error"] != "request_forbidden")
+        .then(|| {
+            message["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("Claude Code was refused its sign-in.")
+                .to_string()
+        })
 }
 
 /// What a failed Codex turn's `error` says when its sign-in was refused: `unauthorized`, or the HTTP failure that
@@ -401,6 +405,16 @@ mod tests {
         );
         let overloaded = json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "x"}]}});
         assert!(claude_refused(&overloaded).is_none());
+        let with = |api_error: &str| {
+            let mut message = claude.clone();
+            message["api_error"] = json!(api_error);
+            message
+        };
+        assert!(claude_refused(&with("token_revoked")).is_some());
+        assert!(
+            claude_refused(&with("request_forbidden")).is_none(),
+            "a blocked request says nothing of the token"
+        );
         assert!(
             claude_refused(&json!({"type": "user", "error": "authentication_failed"})).is_none()
         );
