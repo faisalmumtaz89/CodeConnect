@@ -169,7 +169,7 @@ final class AccountSignIn {
                 requestID = nil
                 waiter = nil
                 input = ""
-                canRetry = (error as? AccountsRefusal)?.code == "login_expired"
+                canRetry = forSandboxes || (error as? AccountsRefusal)?.code == "login_expired"
                 refuse(error.localizedDescription)
             }
         }

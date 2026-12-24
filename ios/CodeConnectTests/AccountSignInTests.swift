@@ -434,6 +434,25 @@ final class AccountSignInTests: XCTestCase {
         }
     }
 
+    /// **A code Claude refuses can be tried again**, as the refusal asks: the sheet's only other way out gives up the
+    /// start that waits behind it.
+    func testARefusedCodeForSandboxesCanBeTriedAgain() async throws {
+        let host = Host(minor: Wire.sandboxStartMinor)
+        let row = try JSONDecoder().decode(AgentAccount.self, from: Data(#"{"id":"mine","agent":"claude","label":"Work"}"#.utf8))
+        let form = AccountSignIn(model: host.model, agent: .claude, row: row, forSandboxes: true)
+        host.begin(form)
+        let id = try XCTUnwrap(host.id)
+        host.receive(.accountsRefused(requestID: id, code: "accounts_unavailable", message: "Sign in again to get a new code."))
+        try await wait { form.phase == .refused("Sign in again to get a new code.") }
+        XCTAssertTrue(form.canRetry)
+        form.retry()
+        host.begin(form)
+        guard case .signInAccount(let next, "mine", true, "sandboxes")? = host.sent.last else { return XCTFail("\(host.sent)") }
+        XCTAssertNotEqual(next, id)
+        XCTAssertFalse(host.finished)
+        form.cancel()
+    }
+
     func testDisconnectEndsThePendingSheetWithoutReportingAnAccount() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .hermes, row: nil)
