@@ -1698,13 +1698,15 @@ exit 0
 
 /// **Allowing Claude Code in sandboxes keeps a token beside the account and leaves its sign-in as it is.** The stand-in
 /// says and does what `claude setup-token` 2.1.358 did against a stand-in sign-in service: it needs a terminal, takes the
-/// pasted code with a Return, prints the token once and ends; after a refused code it says why and waits.
+/// pasted code with a Return, prints the token once and ends; after a refused code it says why and waits. Of 63 characters or
+/// more that come at once without a terminal's paste marks it drops the Return, and a real code has 92.
 #[tokio::test]
 async fn allowing_claude_in_sandboxes_keeps_a_token_beside_the_account() {
     let _env = crate::ProcessEnvRead::take();
     let mut test = Login::new();
     let account = test.add().await;
     let setup = test.dir.join("setup-claude");
+    let good = format!("{}#{}", "g".repeat(48), "s".repeat(43));
     std::fs::write(
         &setup,
         r#"#!/bin/bash
@@ -1712,13 +1714,16 @@ async fn allowing_claude_in_sandboxes_keeps_a_token_beside_the_account() {
 stty raw -echo
 echo "$CLAUDE_CONFIG_DIR" >> "$(dirname "$0")/setups"
 printf 'https://claude.ai/oauth/authorize?abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\r\n\r\nPaste code here if prompted > '
-code=$(/usr/bin/perl -e '$/ = "\r"; $_ = <STDIN>; chomp; print')
-if [ "$code" != 'good#state' ]; then
+code=$(/usr/bin/perl -e 'while (sysread STDIN, $_, 4096) {
+  s/\r//g if length >= 63 && !/\e\[200~/; s/\e\[20[01]~//g; $c .= $_; if ($c =~ s/\r.*//s) { print $c; last }
+}')
+if [ "$code" != 'GOOD' ]; then
   printf "\r\nOAuth error: That code wasn't accepted. Sign in again to get a new code.\r\nPress Enter to retry"
   sleep 30
 fi
 printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_token-value\r\n\r\nStore this token securely.\r\n'
-"#,
+"#
+        .replace("GOOD", &good),
     )
     .unwrap();
     std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1728,7 +1733,7 @@ printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_tok
         other => panic!("{other:?}"),
     };
     assert!(sandboxes::token(&account.id).is_none());
-    for (code, allowed) in [("bad#state", false), ("good#state", true)] {
+    for (code, allowed) in [(good.replace('g', "b"), false), (good.clone(), true)] {
         let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
         let (mut input, flow) = LoginInput::new("r".into(), send, false);
         let ask = ClientMessage::SignInAccount {
@@ -1753,7 +1758,7 @@ printf '\r\nYour OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-fixture_tok
                     if link.expose().ends_with("KLMNOPQ")),
                 "{shown:?}"
             );
-            input.submit(code.to_owned().into());
+            input.submit(code.into());
         };
         let (reply, ()) = tokio::join!(login, person);
         if allowed {

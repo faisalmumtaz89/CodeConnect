@@ -355,8 +355,13 @@ impl BrowserLogin {
                         prompt.as_ref().expect("guarded prompt").show(request, url, true, &problem.to_string(), None)?;
                         continue;
                     }
-                    let end = if self.terminal { '\r' } else { '\n' };
-                    self.write(format!("{value}{end}").as_bytes()).await?;
+                    // A terminal marks what it pastes; without the marks Claude Code drops the Return after a long code.
+                    let typed = if self.terminal {
+                        format!("\x1b[200~{value}\x1b[201~\r")
+                    } else {
+                        format!("{value}\n")
+                    };
+                    self.write(typed.as_bytes()).await?;
                     prompt = None;
                 }
 
