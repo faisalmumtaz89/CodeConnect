@@ -21,12 +21,13 @@ struct StartPane: View {
     @State private var standing: CGRect = .zero
     /// The place the form chose takes files.
     @State private var takesFiles = false
-    /// Where the form's box stands in the panel: dropped files' plate stands above it.
+    /// Where the form's box and the row over it stand in the panel: dropped files' plate stands above them.
     @State private var box: CGRect = .zero
 
     var body: some View {
-        // The start box stands at the middle of the card, whatever the form shows above or below it; a page of a sent
-        // start, which has no box, stands at the middle itself (`VerticalAlignment.startBox`).
+        // The start box stands at the middle of the card, whatever the form shows above or below it, and lower only
+        // where what is above it would pass the card's top; a page of a sent start, which has no box, stands at the
+        // middle itself (`VerticalAlignment.startBox`).
         ZStack(alignment: Alignment(horizontal: .center, vertical: .startBox)) {
             Color.clear
             Group {
@@ -41,6 +42,7 @@ struct StartPane: View {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { standing = $0 }
             .padding(.horizontal, Theme.size(32))
+            .alignmentGuide(.startBox) { min($0[.startBox], max(0, height / 2 - PanelPlace.margin)) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The start screen's ground, under the form; the main card (`mainCard`) clips it to its corners.

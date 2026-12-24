@@ -52,8 +52,8 @@ struct RecentFolderPaths {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
-            // The two unselected rows, above the folder chip. Leave the draft and its blinking caret outside.
-            let rows = NSRect(x: 340, y: host.isFlipped ? 250 : 380, width: 450, height: 70)
+            // The two unselected rows, below the folder chip. Leave the draft and its blinking caret outside.
+            let rows = NSRect(x: 340, y: host.isFlipped ? 335 : 295, width: 450, height: 70)
             let bitmap = host.bitmapImageRepForCachingDisplay(in: rows)!
             host.cacheDisplay(in: rows, to: bitmap)
             return bitmap.representation(using: .png, properties: [:])!

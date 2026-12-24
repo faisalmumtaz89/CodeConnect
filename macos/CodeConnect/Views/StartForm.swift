@@ -43,7 +43,8 @@ struct StartForm: View {
     @State private var asksPlace = false
     /// The folder button's panel is open.
     @State private var folderOpen = false
-    /// Where the box stands in `StartForm.space`, which its panels stay inside and the drop plate stands above.
+    /// Where the box and the row over it stand in `StartForm.space`: their panels stay between its sides, and the drop
+    /// plate stands above it.
     @Binding var box: CGRect
     /// The folder chip in `StartForm.space`: its panel starts at its leading edge when it fits, and under it.
     @State private var folderChip: CGRect = .zero
@@ -378,8 +379,8 @@ struct StartForm: View {
             started: { started($0) })
     }
 
-    /// The box: the first message, and in its bar the computer, the folder and where in the repository, the model and
-    /// Start. What is still missing shows where it is chosen (a folder not chosen is the bar's lit chip, the message
+    /// The computer, the folder and where in the repository in a row over the box; in the box the first message, the model
+    /// and Start. What is still missing shows where it is chosen (a folder not chosen is the row's lit chip, the message
     /// its placeholder), and why Start can't be pressed is Start's tooltip.
     private var form: some View {
         VStack(alignment: .leading, spacing: Theme.size(10)) {
@@ -412,7 +413,6 @@ struct StartForm: View {
                     }
                 }
                 composer(context)
-                    .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
                     // What the question asks about stays as it was asked while it is open.
                     .disabled(asksTrust || asksPlace)
                     // Its menus open over what is above and below it: the last modifier, so they draw over the rest.
@@ -525,10 +525,9 @@ struct StartForm: View {
             HStack(spacing: Theme.size(5)) {
                 StartGlyph.folder
                 Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).fadingLine()
-                    .frame(maxWidth: Theme.size(110), alignment: .leading)
                 StartGlyph.chevron
             }
-            // While none is chosen, the folder is the piece still missing: the bar's one lit, bordered chip.
+            // While none is chosen, the folder is the piece still missing: the row's one lit, bordered chip.
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
@@ -537,26 +536,26 @@ struct StartForm: View {
         .accessibilityIdentifier("start.folder")
         .accessibilityValue(folderOpen ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { folderChip = $0 }
-        // Above the chip, as every menu of the box's bar opens (screen 32).
-        .overlay(alignment: .bottomLeading) {
+        // Below the chip, as every menu of the row over the box opens.
+        .overlay(alignment: .topLeading) {
             if folderOpen {
                 let placed = PanelPlace.place(widest: Theme.size(browsing ? 440 : 360), leading: folderChip.minX, box: box)
                 folderPanel(context, width: placed.width).openPanel()
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { folderPanelHeight = $0 }
-                    .offset(x: placed.x - folderChip.minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap))
+                    .offset(x: placed.x - folderChip.minX, y: InputBoxMetrics.start.chipHeight + Theme.panelGap)
             }
         }
         .closesPanel($folderOpen)
         .onChange(of: folderOpen) { _, open in if !open { browsing = false } }
     }
 
-    /// The most the folder list stands: 260 pt, or less where the pane's top comes sooner, so the whole panel, its foot
-    /// row included, stays inside the pane above the chip; at least one folder's row. Before the panel is measured, 260.
+    /// The most the folder list stands: 260 pt, or less where the pane's foot comes sooner, so the whole panel, its foot
+    /// row included, stays inside the pane below the chip; at least one folder's row. Before the panel is measured, 260.
     private var listMost: CGFloat {
         guard folderPanelHeight > 0 else { return Theme.size(260) }
         let others = folderPanelHeight - listShown
-        let room = folderChip.minY - Theme.panelGap - PanelPlace.margin - others
-        return min(Theme.size(260), max(room, Theme.size(44)))
+        let below = room - folderChip.maxY - Theme.panelGap - PanelPlace.margin - others
+        return min(Theme.size(260), max(below, Theme.size(44)))
     }
 
     /// Up to 360 pt wide, 440 while browsing, inside the box (`PanelPlace.place`).
@@ -703,9 +702,42 @@ struct StartForm: View {
 
     // MARK: First message and model
 
-    /// The first message, and in the box's bar the computer, the folder and where in the repository, then the model and
-    /// Start (↩). The folder's and the computer's menus open below the bar, the model's and the branch's above it.
+    /// Where it runs, in a row over the box, whose menus open down over it; and the box, which the pane holds at its middle.
     private func composer(_ context: StartContext) -> some View {
+        VStack(alignment: .leading, spacing: Theme.size(11)) {
+            placeRow(context).zIndex(folderOpen || computerMenuOpen || branchMenuOpen ? 1 : 0)
+            messageBox(context).alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { box = $0 }
+        .environment(\.startBox, box)
+    }
+
+    /// The computer, the folder and where in the repository, their words on the first message's. Short of room, the words
+    /// cut first where they say least for their length: the computer's name, then the branch, then the folder.
+    private func placeRow(_ context: StartContext) -> some View {
+        BarLayout(spacing: InputBoxMetrics.start.barSpacing) {
+            computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
+            folderButton(context).yields(2).zIndex(folderOpen ? 1 : 0)
+            // A start in a sandbox sends the folder as it stands: no branch is chosen for it.
+            if let folder, context.branchAhead(folder), destination == nil {
+                BranchRow(
+                    context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
+                    newName: choice(\.newName), open: $branchMenuOpen, room: room
+                ) {
+                    // A turn after the menu closes, as `takeKeyboard`'s, so AppKit's settling doesn't take it back.
+                    DispatchQueue.main.async {
+                        giveKeyboard($messageFocused)
+                    }
+                }
+                .yields(1).zIndex(branchMenuOpen ? 1 : 0)
+            }
+        }
+        .padding(.horizontal, InputBoxMetrics.start.barInset)
+        .environment(\.inputBoxMetrics, .start)
+    }
+
+    /// The first message, and in the box's bar the model, the mode and Start (↩).
+    private func messageBox(_ context: StartContext) -> some View {
         InputBox(barHeight: 44, metrics: .start) {
             // The files going with the first message stand above its words.
             VStack(alignment: .leading, spacing: Theme.size(12)) {
@@ -737,29 +769,13 @@ struct StartForm: View {
             }
         } leading: {
             if noFiles(context) == nil { AttachButton(id: "start.attach", take: draft.attach) }
-            // Short of room, the words cut first where they say least for their length: the computer's name, then
-            // the branch, then the folder; the model's last.
-            computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
-            folderButton(context).yields(2).zIndex(folderOpen ? 1 : 0)
-            // A start in a sandbox sends the folder as it stands and works without asking: no branch or mode is chosen for it.
-            if let folder, context.branchAhead(folder), destination == nil {
-                BranchRow(
-                    context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
-                    newName: choice(\.newName), open: $branchMenuOpen, top: 0
-                ) {
-                    // A turn after the menu closes, as `takeKeyboard`'s, so AppKit's settling doesn't take it back.
-                    DispatchQueue.main.async {
-                        giveKeyboard($messageFocused)
-                    }
-                }
-                .yields(1).zIndex(branchMenuOpen ? 1 : 0)
-            }
         } trailing: {
             ModelButton(
                 context: agentComputer ?? context, pick: pick, inSandbox: inSandbox && agentComputer == nil,
                 effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
+            // A start in a sandbox works without asking: no mode is chosen for it.
             if !modes.isEmpty, destination == nil {
                 StartModeButton(
                     modes: modes, selected: mode, open: $modeMenuOpen, choose: choose(mode:),
@@ -774,8 +790,6 @@ struct StartForm: View {
         #if DEBUG
             .task { AppModel.seedFixtureFiles(draft) }
         #endif
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { box = $0 }
-        .environment(\.startBox, box)
     }
 
     /// Start: filled once it can be pressed; Return in the first message starts too, and ⌘↩ (the owner's word, 2026-11-22,
@@ -1153,9 +1167,9 @@ struct ComputerButton: View {
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StartForm.space)).minX } action: { minX = $0 }
-        // Above the chip, as every menu of the box's bar opens.
-        .overlay(alignment: .bottomLeading) {
-            if open { panel.openPanel().offset(x: placed.x - minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap)) }
+        // Below the chip, as every menu of the row over the box opens.
+        .overlay(alignment: .topLeading) {
+            if open { panel.openPanel().offset(x: placed.x - minX, y: InputBoxMetrics.start.chipHeight + Theme.panelGap) }
         }
         .closesPanel($open)
     }

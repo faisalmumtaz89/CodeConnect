@@ -1,7 +1,7 @@
 import CodeConnectKit
 import SwiftUI
 
-/// Where in its repository a start runs, in the box's bar: by default a new worktree named "session", else the next
+/// Where in its repository a start runs, in the row over the box: by default a new worktree named "session", else the next
 /// free "session-2", … (nothing chosen), else the folder as it is, a worktree the repository has, a new worktree for a
 /// branch no checkout has, or a new one by name. The row is there only while the computer can say what
 /// the folder's repository holds and has not said it is outside one (`StartContext.branchAhead`), as the iPhone's
@@ -15,8 +15,8 @@ struct BranchRow: View {
     /// A new worktree's name while one is being named, else nil.
     @Binding var newName: String?
     @Binding var open: Bool
-    /// The highest the menu may reach in the form's coordinates (`StartForm.space`).
-    let top: CGFloat
+    /// How tall the pane stands in the form's coordinates (`StartForm.space`): the menu stays inside it.
+    let room: CGFloat
     /// A new worktree's name was kept with Return: the menu has closed, and the keyboard goes back to the form.
     let named: () -> Void
 
@@ -48,7 +48,7 @@ struct BranchRow: View {
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { frame = $0 }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .topLeading) {
             if open, let answer = context.git(folder.path), let git = answer { menu(git) }
         }
         // Around the menu as well as the button: the menu says where it is through what this sets, so a click on one
@@ -65,17 +65,16 @@ struct BranchRow: View {
     /// The least a menu keeps from the form's edges.
     private static var margin: CGFloat { Theme.size(8) }
 
-    /// The menu, as tall as its rows up to `BranchMenu.mostRows`, above its chip as every menu of the box's bar opens
-    /// (screen 34), the panels' one gap from it: as many whole rows as fit between the chip and `top`, the rest scrolled
-    /// to.
+    /// The menu, as tall as its rows up to `BranchMenu.mostRows`, below its chip as every menu of the row over the
+    /// box opens, the panels' one gap from it: as many whole rows as fit between the chip and the pane's foot, the rest
+    /// scrolled to.
     private func menu(_ git: StartGit) -> some View {
         let rows = BranchMenu.rows(git: git, folder: folder, listing: listing)
         let gap = Theme.panelGap
-        let highest = max(top, Self.margin)
         // The naming shows under the menu's own rows, not under the branches' list.
         let naming = newName == nil || listing ? 0 : namingHeight
-        let above = frame.minY - gap - highest - naming - (listing ? 0 : Theme.size(11))
-        let shown = BranchMenu.rows(fitting: above, of: rows)
+        let below = room - frame.maxY - gap - Self.margin - naming - (listing ? 0 : Theme.size(11))
+        let shown = BranchMenu.rows(fitting: below, of: rows)
         let placed = PanelPlace.place(widest: BranchMenu.width, leading: frame.minX, box: startBox)
         return BranchMenu(
             git: git, folder: folder, place: place, listing: $listing,
@@ -102,7 +101,7 @@ struct BranchRow: View {
         .openPanel()
         .offset(
             x: placed.x - frame.minX,
-            y: -(frame.height + gap))
+            y: frame.height + gap)
     }
 
     /// The chosen place, a button that opens the menu.
