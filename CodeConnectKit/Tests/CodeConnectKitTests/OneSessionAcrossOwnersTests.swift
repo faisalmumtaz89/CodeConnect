@@ -1494,6 +1494,19 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
     }
 
+    /// **Remove asks about the session by the title its row shows**, on a computer as in a sandbox. Must-fail: a question
+    /// that names the project reads the same for each of its sessions.
+    func testRemoveNamesTheSession() throws {
+        for place in [nil, out] {
+            let (machines, _) = machines()
+            for title in ["Fix the login form", "Write the tests"] {
+                machines.models[0].connection.injectForTesting(listing(place, lastSeq: 0, title: title))
+                let ask = machines.removeAsk(for: try XCTUnwrap(machines.fleet.first { $0.id == uid }))
+                XCTAssertEqual(ask.words.title, "Remove “\(title)”?", place ?? "on its computer")
+            }
+        }
+    }
+
     /// **Remove is offered on a session in a sandbox, and waits for its home, which keeps the session.** Must-fail: a Remove
     /// that never reads home's link deletes a sandbox whose session stays listed while home is away.
     func testRemovingASandboxSessionNeedsItsHome() throws {

@@ -61,7 +61,7 @@ extension Machines {
         let working = [.running, .blocked].contains(row.status)
         guard let place = row.summary.sandboxProvider else {
             return RemoveAsk(
-                row: row, words: FleetWords.removeAsk(row.label.project, agent: agent, working: working), start: false)
+                row: row, words: FleetWords.removeAsk(title: row.title, agent: agent, working: working), start: false)
         }
         if canRemoveStart(row) {
             return RemoveAsk(row: row, words: SandboxMoveWords.removeStartAsk(title: row.title, agent: agent, place: place), start: true)

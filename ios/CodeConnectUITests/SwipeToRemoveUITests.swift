@@ -394,7 +394,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         let confirm = app.buttons["remove.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Remove must ask first")
         XCTAssertTrue(
-            app.staticTexts["Remove app-6?"].exists, "the question names what is being removed")
+            app.staticTexts["Remove “app-6”?"].exists, "the question names the session being removed")
         app.buttons["remove.cancel"].tap()
         XCTAssertFalse(confirm.waitForExistence(timeout: 2), "Cancel dismisses the question")
         XCTAssertEqual(

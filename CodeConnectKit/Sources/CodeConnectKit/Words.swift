@@ -103,10 +103,10 @@ public enum FleetWords {
     /// Why a session chosen with others was not removed: it is no longer finished, or no longer on its computer.
     static let changedSinceChosen = "Changed since you chose it"
 
-    /// Removing a session of `project`'s: `agent` stops when it is `working`, and its own transcript stays.
-    public static func removeAsk(_ project: String, agent: String, working: Bool) -> AskWords {
+    /// Removing the session called `title`: `agent` stops when it is `working`, and its own transcript stays.
+    public static func removeAsk(title: String, agent: String, working: Bool) -> AskWords {
         AskWords(
-            title: "Remove \(project)?", items: working ? [.init(mark: "stop", words: "\(agent) stops")] : [],
+            title: "Remove “\(title)”?", items: working ? [.init(mark: "stop", words: "\(agent) stops")] : [],
             note: "\(agent)’s own transcript stays on the computer.", cancel: "Cancel", confirm: "Remove")
     }
     public static func removeManyTitle(_ count: Int) -> String { "Remove \(count) sessions?" }
