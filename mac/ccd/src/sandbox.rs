@@ -519,9 +519,9 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
         let (stop, notice) = {
             let mut timer = daemon.timer.lock().unwrap();
             let now = Instant::now();
-            let notice = if !timer.warning.is_empty()
-                && timer.deadline.saturating_sub(protocol::time::now_unix_ms()) <= 60_000
-            {
+            let left = timer.deadline.saturating_sub(protocol::time::now_unix_ms());
+            // A limit already past came during a pause: the sandbox did not stop at it.
+            let notice = if !timer.warning.is_empty() && (0..=60_000).contains(&left) {
                 let message = std::mem::take(&mut timer.warning);
                 crate::log_info!("{uid}: {message}");
                 Some(("sandbox_deadline", message))
@@ -643,6 +643,64 @@ mod clock_tests {
             refresh(&daemon, timer).await,
             ServerMessage::SandboxTime { quiet: true, .. }
         ));
+    }
+
+    /// **Only a limit still ahead is told.** A sandbox paused for being quiet and woken after its old limit would have
+    /// come keeps that limit until the app sends the new one, and was never paused at it.
+    #[tokio::test]
+    async fn a_limit_that_passed_during_a_pause_is_not_told() {
+        for (left, told) in [(30_000, 1), (-10_800_000, 0)] {
+            let daemon = Daemon::new(
+                Default::default(),
+                Arc::new(crate::store::Store::open_temp("sandbox-limit")),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                crate::state::Endpoint {
+                    host: "localhost".into(),
+                    port: 1,
+                    tls: false,
+                },
+            );
+            let uid = protocol::uid::new().unwrap();
+            assert!(daemon
+                .sandbox
+                .set(Sandbox {
+                    session_uid: uid.clone(),
+                    secret: "s".into()
+                })
+                .is_ok());
+            let now = protocol::time::now_rfc3339();
+            let row = crate::store::SessionRow {
+                session_uid: uid.clone(),
+                session_id: uid.clone(),
+                cwd: "/tmp".into(),
+                claude_session_id: None,
+                transcript_path: None,
+                lifecycle: protocol::event::Lifecycle::Live,
+                created_at: now.clone(),
+                updated_at: now,
+                agent: AgentKind::Claude,
+                codex_thread_id: None,
+            };
+            daemon.store.begin_run(&row, &uid, None, None).unwrap();
+            {
+                let mut timer = daemon.timer.lock().unwrap();
+                timer.deadline = protocol::time::now_unix_ms() + left;
+                timer.warning = "Paused at E2B's 1-hour limit".into();
+            }
+            let watching = tokio::spawn(watch(Arc::clone(&daemon)));
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            watching.abort();
+            let kept: i64 = daemon
+                .store
+                .read()
+                .query_row(
+                    "SELECT count(*) FROM events WHERE session_uid=?1 AND payload LIKE '%sandbox_deadline%'",
+                    [&uid],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(kept, told, "{left} ms left");
+        }
     }
 
     #[test]
