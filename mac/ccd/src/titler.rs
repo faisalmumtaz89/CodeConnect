@@ -2,9 +2,8 @@
 //!
 //! Who writes it, the first that is signed in and answers: Claude's small model on the person's own sign-in, then
 //! Codex (a Codex run asks Codex first), each run with nothing kept. A writer reads a message that asks for work, on
-//! the person's own computer and unseen, so it is given no tool that could do any of it: only these two can be run
-//! that way whatever the person's own settings allow. With neither signed in, or an answer that does not read as a
-//! title, the first line stays.
+//! the person's own computer and unseen, so it is started with nothing that could do any of it, whatever the person's
+//! own settings allow. With neither signed in, or an answer that does not read as a title, the first line stays.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -260,7 +259,8 @@ async fn writer_args(
             "dontAsk",
             "--strict-mcp-config",
             "--settings",
-            r#"{"disableAllHooks":true}"#,
+            // Without the variable it reads the files the message names with `@`.
+            r#"{"disableAllHooks":true,"env":{"CLAUDE_CODE_DISABLE_ATTACHMENTS":"1"}}"#,
             "--output-format",
             "text",
         ];
@@ -304,7 +304,13 @@ async fn writer_args(
         "-c",
         "features.apps=false",
         "-c",
+        "features.plugins=false",
+        "-c",
         "features.view_image=false",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        r#"web_search="disabled""#,
         "-c",
         r#"model_reasoning_effort="low""#,
     ]
@@ -728,7 +734,8 @@ mod tests {
         assert!(
             asked.contains(
                 &"-p --model haiku --no-session-persistence --tools  --permission-mode dontAsk \
-                 --strict-mcp-config --settings {\"disableAllHooks\":true} --output-format text"
+                 --strict-mcp-config --settings \
+                 {\"disableAllHooks\":true,\"env\":{\"CLAUDE_CODE_DISABLE_ATTACHMENTS\":\"1\"}} --output-format text"
                     .to_string()
             ),
             "{asked:?}"
@@ -742,8 +749,8 @@ mod tests {
     }
 
     /// **A signed-out Claude passes to Codex**, signed in as its last listing found it, run once with nothing kept and
-    /// nothing it could act with (no shell, apps or images, and none of the person's MCP servers), on its default model
-    /// unless it offered the one named; and a Codex run asks Codex first, even with Claude signed in.
+    /// nothing it could act with (no shell, apps, plugins, pictures or web, and none of the person's MCP servers), on its
+    /// default model unless it offered the one named; and a Codex run asks Codex first, even with Claude signed in.
     #[tokio::test]
     async fn codex_writes_when_claude_is_signed_out_and_first_for_a_codex_run() {
         let mut rig = run_on(AgentKind::Claude);
@@ -757,7 +764,8 @@ mod tests {
         assert!(
             rig.asked("codex").contains(
                 &"exec --ephemeral --skip-git-repo-check -s read-only --ignore-user-config \
-                  -c features.shell_tool=false -c features.apps=false -c features.view_image=false \
+                  -c features.shell_tool=false -c features.apps=false -c features.plugins=false \
+                  -c features.view_image=false -c features.image_generation=false -c web_search=\"disabled\" \
                   -c model_reasoning_effort=\"low\" -c cli_auth_credentials_store=\"file\" -"
                     .to_string()
             ),

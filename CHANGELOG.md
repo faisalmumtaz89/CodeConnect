@@ -8,7 +8,7 @@ User-facing changes, newest first. Mac releases are cut per
 - Codex and Claude Code in a sandbox use the account you added in CodeConnect, so a sandbox no longer asks for its own sign-in. Claude asks you to approve sandboxes once a year for each account: when you first start one there, or with Allow in Sandboxes in the account's menu.
 - On the Mac, New Session shows the computer, folder and worktree above the input box, and the model and permissions on its left.
 - Starting or moving a session into an E2B sandbox no longer fails now and then with “502 Bad Gateway”.
-- Writing a session's title can no longer carry out what your first message asks for: the agent that writes it now has no tools. An OpenCode, OMP or Qwen Code session gets an AI-written title when you also have a Claude or Codex account in CodeConnect, and otherwise keeps your first message as its title.
+- Writing a session's title can no longer carry out what your first message asks for. An OpenCode, OMP or Qwen Code session gets an AI-written title when you also have a Claude or Codex account in CodeConnect, and otherwise keeps the first line of your first message.
 - A sandbox that paused because it was quiet no longer says, when it is woken later, that it paused at E2B's 1-hour limit.
 
 ## CodeConnect 0.19.83, with the iPhone app 1.1.62
