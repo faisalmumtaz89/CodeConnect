@@ -1,10 +1,10 @@
 //! A run's title written by an AI from its first message, in place of that message's first line.
 //!
 //! Who writes it, the first that is signed in and answers: Claude's small model on the person's own sign-in, then
-//! Codex (a Codex run asks Codex first), each run once with nothing kept. Only when neither is signed in does the
-//! run's own agent write it, and only an agent whose own flag or command leaves no session behind (measured
-//! 2026-12-04, release9/titles): Qwen Code, OMP and OpenCode. Antigravity, Grok, Copilot and Hermes keep the first
-//! line. A title that does not read as one keeps the first line too.
+//! Codex (a Codex run asks Codex first), each run with nothing kept. A writer reads a message that asks for work, on
+//! the person's own computer and unseen, so it is given no tool that could do any of it: only these two can be run
+//! that way whatever the person's own settings allow. With neither signed in, or an answer that does not read as a
+//! title, the first line stays.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use protocol::acp::AcpProvider;
 use protocol::agent::AgentKind;
 
 /// What writes a title, taken from the daemon as a first message is filed.
@@ -197,7 +196,6 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
         [AgentKind::Claude, AgentKind::Codex]
     };
     let own = crate::accounts::AccountEnv::for_session(&writers.store, root, agent, uid).ok()?;
-    let mut signed_in = false;
     for writer in order {
         // A run's own agent writes on the run's account; the other, on its active one. A sandbox keeps none: there each
         // writes on the sign-in on the sandbox's own disk.
@@ -214,24 +212,12 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
         let Some(args) = writer_args(writers, environment, account.as_ref(), &writer).await else {
             continue;
         };
-        signed_in = true;
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         if let Some(said) = ask_twice(environment, account.as_ref(), &args, &folder, prompt).await {
             return Some(said);
         }
     }
-    if signed_in {
-        return None;
-    }
-    own_agent(
-        environment,
-        &writers.agents,
-        Some(own.as_ref()?),
-        agent,
-        &folder,
-        prompt,
-    )
-    .await
+    None
 }
 
 /// How `writer` is run for a title, when it is installed and signed in.
@@ -311,8 +297,14 @@ async fn writer_args(
         "--skip-git-repo-check",
         "-s",
         "read-only",
+        // The person's own MCP servers and their approvals.
+        "--ignore-user-config",
         "-c",
-        "mcp_servers={}",
+        "features.shell_tool=false",
+        "-c",
+        "features.apps=false",
+        "-c",
+        "features.view_image=false",
         "-c",
         r#"model_reasoning_effort="low""#,
     ]
@@ -343,35 +335,31 @@ async fn ask_twice(
         if attempt == 1 {
             tokio::time::sleep(RETRY_AFTER).await;
         }
-        if let Some(said) = ask(environment, account, args, folder, Some(prompt)).await {
+        if let Some(said) = ask(environment, account, args, folder, prompt).await {
             return Some(said);
         }
     }
     None
 }
 
-/// What `args` printed when it ended well within [`WAIT`], `input` on its stdin, from `folder`.
+/// What `args` printed for `prompt` on its stdin when it ended well within [`WAIT`], from `folder`.
 async fn ask(
     environment: &std::collections::HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     args: &[&OsStr],
     folder: &Path,
-    input: Option<&str>,
+    prompt: &str,
 ) -> Option<String> {
     let mut command =
         crate::start_session::account_command(environment, account, &after_startup(args)).await;
     command
         .current_dir(folder)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = crate::spawn::spawn(&mut command).ok()?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, input.as_bytes()).await;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, prompt.as_bytes()).await;
     }
     let output = crate::start_session::child_output(child, WAIT).await?;
     if !output.status.success() {
@@ -396,156 +384,10 @@ fn answer(stdout: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The run's own agent's title, when it is one whose own flag or command leaves no session behind.
-async fn own_agent(
-    environment: &std::collections::HashMap<OsString, OsString>,
-    known: &crate::start_session::KnownAgents,
-    account: Option<&crate::accounts::AccountEnv>,
-    agent: &AgentKind,
-    folder: &Path,
-    prompt: &str,
-) -> Option<String> {
-    let AgentKind::Acp(provider) = agent else {
-        return None;
-    };
-    let path: PathBuf = crate::acp_probe::binary_path(provider.spec(), environment, None).await?;
-    let run = |args: Vec<&'static str>| {
-        let mut all = vec![path.as_os_str()];
-        all.extend(args.into_iter().map(OsStr::new));
-        all.push(OsStr::new(prompt));
-        all
-    };
-    match provider {
-        AcpProvider::QwenCode => {
-            ask(
-                environment,
-                account,
-                &run(vec!["--chat-recording=false"]),
-                folder,
-                None,
-            )
-            .await
-        }
-        AcpProvider::Omp => {
-            ask(
-                environment,
-                account,
-                &run(vec!["-p", "--no-session"]),
-                folder,
-                None,
-            )
-            .await
-        }
-        AcpProvider::OpenCode => {
-            let version = crate::acp_probe::version_check_cached(
-                provider.spec(),
-                Some(known),
-                account,
-                environment,
-                &path,
-            )
-            .await
-            .ok()??;
-            opencode_title(
-                environment,
-                account,
-                &path,
-                version.number.0,
-                folder,
-                prompt,
-            )
-            .await
-        }
-        _ => None,
-    }
-}
-
-/// OpenCode keeps a session. Keep its first reported id across the timeout so cleanup runs even on a partial answer.
-/// Each command is the one of OpenCode's `major` version ([`protocol::acp::providers::opencode::standalone`]).
-async fn opencode_title(
-    environment: &std::collections::HashMap<OsString, OsString>,
-    account: Option<&crate::accounts::AccountEnv>,
-    path: &Path,
-    major: u32,
-    folder: &Path,
-    prompt: &str,
-) -> Option<String> {
-    use protocol::acp::providers::opencode;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
-    let mut args = vec![path.as_os_str()];
-    args.extend(
-        opencode::standalone(major, &["run"])
-            .into_iter()
-            .map(OsStr::new),
-    );
-    args.extend(["--format", "json", prompt].map(OsStr::new));
-    let mut command =
-        crate::start_session::account_command(environment, account, &after_startup(&args)).await;
-    command
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
-    let mut lines = BufReader::new(child.stdout.take()?).split(b'\n');
-    let mut session = None;
-    let mut title = String::new();
-    let read = async {
-        let mut started = false;
-        while let Some(line) = lines.next_segment().await? {
-            if !started {
-                started = line.strip_suffix(b"\r").unwrap_or(&line) == ANSWER_FOLLOWS.as_bytes();
-                continue;
-            }
-            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if session.is_none() {
-                session = event["sessionID"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned);
-            }
-            if event["type"] == "text" {
-                if let Some(text) = event["part"]["text"].as_str() {
-                    title.push_str(text);
-                }
-            }
-        }
-        child.wait().await
-    };
-    let success = match tokio::time::timeout(WAIT, read).await {
-        Ok(Ok(status)) => status.success(),
-        _ => {
-            crate::start_session::end_agent(&mut child).await;
-            false
-        }
-    };
-    let Some(id) = session else {
-        crate::log_error!("OpenCode reported no session id for its title");
-        return None;
-    };
-    let mut delete = vec![path.as_os_str()];
-    delete.extend(
-        opencode::standalone(major, &["session", "delete"])
-            .into_iter()
-            .map(OsStr::new),
-    );
-    delete.push(OsStr::new(&id));
-    if ask(environment, account, &delete, folder, None)
-        .await
-        .is_none()
-    {
-        crate::log_error!("could not delete OpenCode title session {id}");
-        return None;
-    }
-    success.then_some(title)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::acp::AcpProvider;
 
     /// **A title is the writer's one line, cleaned; anything that does not read as one keeps the first line.**
     #[test]
@@ -658,7 +500,7 @@ mod tests {
             "case \"$1\" in\n--version) echo 'codex-cli 0.170.0' ;;\n\
              exec) [ -f \"$0.ask\" ] || exit 1; cat \"$0.ask\"; cat > /dev/null ;;\n*) exit 1 ;;\nesac\n",
         );
-        for own in ["qwen", "grok"] {
+        for own in ["qwen", "omp", "opencode", "grok"] {
             stand_in(own, "[ -f \"$0.ask\" ] || exit 1; cat \"$0.ask\"\n");
         }
         let store = Arc::new(crate::store::Store::open_temp("titler"));
@@ -900,8 +742,8 @@ mod tests {
     }
 
     /// **A signed-out Claude passes to Codex**, signed in as its last listing found it, run once with nothing kept and
-    /// no tools of the person's, on its default model unless it offered the one named; and a Codex run asks Codex
-    /// first, even with Claude signed in.
+    /// nothing it could act with (no shell, apps or images, and none of the person's MCP servers), on its default model
+    /// unless it offered the one named; and a Codex run asks Codex first, even with Claude signed in.
     #[tokio::test]
     async fn codex_writes_when_claude_is_signed_out_and_first_for_a_codex_run() {
         let mut rig = run_on(AgentKind::Claude);
@@ -914,8 +756,9 @@ mod tests {
         );
         assert!(
             rig.asked("codex").contains(
-                &"exec --ephemeral --skip-git-repo-check -s read-only -c mcp_servers={} -c \
-                  model_reasoning_effort=\"low\" -c cli_auth_credentials_store=\"file\" -"
+                &"exec --ephemeral --skip-git-repo-check -s read-only --ignore-user-config \
+                  -c features.shell_tool=false -c features.apps=false -c features.view_image=false \
+                  -c model_reasoning_effort=\"low\" -c cli_auth_credentials_store=\"file\" -"
                     .to_string()
             ),
             "{:?}",
@@ -952,39 +795,27 @@ mod tests {
         );
     }
 
-    /// **With neither Claude nor Codex signed in, the run's own agent writes, only where its own flag keeps nothing**:
-    /// Qwen Code does, with `--chat-recording=false`; Grok, whose prompt history keeps the message, is never asked,
-    /// and its run keeps its first line.
+    /// **With neither Claude nor Codex signed in, the first line stays and the run's own agent is never asked**: the
+    /// person's own settings can let it act on the message.
     #[tokio::test]
-    async fn the_runs_own_agent_writes_only_where_it_keeps_nothing() {
-        let qwen = AgentKind::Acp(AcpProvider::QwenCode);
-        let mut rig = run_on(qwen.clone());
-        rig.signed_out_of_claude();
-        rig.says("qwen", "Settings dark mode toggle\n");
-        assert_eq!(rig.title(qwen).await, "Settings dark mode toggle");
-        let asked = rig.asked("qwen");
-        let calls: Vec<_> = asked
-            .iter()
-            .filter(|line| line.starts_with("--chat-recording=false "))
-            .collect();
-        assert_eq!(calls.len(), 1, "{asked:?}");
-        assert!(
-            asked
-                .join("\n")
-                .contains(&format!("--chat-recording=false {}", prompt(FIRST))),
-            "{asked:?}"
-        );
-
-        let grok = AgentKind::Acp(AcpProvider::Grok);
-        let mut rig = run_on(grok.clone());
-        rig.signed_out_of_claude();
-        rig.says("grok", "Settings dark mode toggle\n");
-        assert_eq!(
-            rig.title(grok).await,
-            "Add a dark mode toggle to the settings page"
-        );
-        assert!(rig.asked("grok").is_empty());
-        assert_eq!(rig.pushed(), None);
+    async fn no_other_agent_is_asked_for_a_title() {
+        for (program, provider) in [
+            ("qwen", AcpProvider::QwenCode),
+            ("omp", AcpProvider::Omp),
+            ("opencode", AcpProvider::OpenCode),
+            ("grok", AcpProvider::Grok),
+        ] {
+            let agent = AgentKind::Acp(provider);
+            let mut rig = run_on(agent.clone());
+            rig.signed_out_of_claude();
+            rig.says(program, "Settings dark mode toggle\n");
+            assert_eq!(
+                rig.title(agent).await,
+                "Add a dark mode toggle to the settings page"
+            );
+            assert!(rig.asked(program).is_empty(), "{program}");
+            assert_eq!(rig.pushed(), None);
+        }
     }
 
     /// **An answer that is no title keeps the first line, and no other writer is asked**; a writer that fails is
@@ -1023,85 +854,6 @@ mod tests {
         );
     }
 
-    /// OpenCode 2 runs each command on a server of its own, `--standalone` after the command's words; 1.x refuses the
-    /// flag. Each stand-in refuses a command its line would refuse.
-    #[tokio::test]
-    async fn opencode_deletes_its_title_session_even_when_it_times_out() {
-        for (version, flag) in [("1.19.6", ""), ("opencode v2.4.6", "--standalone ")] {
-            for outcome in ["timeout", "success", "failure", "delete-fails"] {
-                let agent = AgentKind::Acp(AcpProvider::OpenCode);
-                let mut rig = run_on(agent.clone());
-                rig.signed_out_of_claude();
-                let path = rig.bin.join("opencode");
-                std::fs::write(
-                    &path,
-                    r#"#!/bin/sh
-printf '%s\n' "$*" >> "$0.argv"
-[ "$1" = --version ] && exec cat "$0.version"
-case "$(cat "$0.version")" in
-*v2.*) standalone='--standalone ' ;;
-*) standalone= ;;
-esac
-case "$1" in
-run)
-    [ -z "$standalone" ] || { [ "$2" = --standalone ] || exit 2; shift; }
-    [ "$# $2 $3" = "4 --format json" ] || exit 2
-    touch "$0.session"
-    echo '{"type":"step_start","sessionID":"ses_title"}'
-    echo 'not json'
-    echo '{"type":"text","sessionID":"ses_title","part":{"text":"Settings "}}'
-    echo '{"type":"text","sessionID":"ses_title","part":{"text":"dark mode"}}'
-    case "$(cat "$0.ask")" in
-        timeout) sleep 60 ;;
-        failure) exit 1 ;;
-    esac ;;
-session)
-    [ "$*" = "session delete ${standalone}ses_title" ] || exit 1
-    touch "$0.deleted"
-    [ "$(cat "$0.ask")" != delete-fails ] || exit 1
-    rm "$0.session" ;;
-esac
-"#,
-                )
-                .unwrap();
-                std::fs::set_permissions(
-                    &path,
-                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
-                )
-                .unwrap();
-                std::fs::write(path.with_extension("version"), version).unwrap();
-                rig.says("opencode", outcome);
-                let title = rig.title(agent).await;
-                let asked = rig.asked("opencode");
-                assert!(
-                    asked.iter().any(|line| line
-                        .starts_with(&format!("run {flag}--format json Give this session"))),
-                    "{version} {outcome}: {asked:?}"
-                );
-                assert!(
-                    asked.contains(&format!("session delete {flag}ses_title")),
-                    "{version} {outcome}: {asked:?}"
-                );
-                assert!(
-                    path.with_extension("deleted").exists(),
-                    "no delete after {outcome}"
-                );
-                assert_eq!(
-                    path.with_extension("session").exists(),
-                    outcome == "delete-fails"
-                );
-                assert_eq!(
-                    title,
-                    if outcome == "success" {
-                        "Settings dark mode"
-                    } else {
-                        FIRST.lines().next().unwrap()
-                    },
-                    "{outcome}"
-                );
-            }
-        }
-    }
     #[tokio::test]
     async fn a_title_uses_the_sessions_original_slot_after_reconnect() {
         for rotate in [false, true] {
