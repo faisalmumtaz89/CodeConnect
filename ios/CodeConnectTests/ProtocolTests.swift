@@ -829,6 +829,16 @@ final class AgentProseTests: XCTestCase {
         XCTAssertTrue(String(real.characters).contains("~60 seconds"))
     }
 
+    /// `[label]: words` at the start of a text is a link definition to Apple's parser, which draws nothing for it.
+    func testLinesThatLookLikeLinkDefinitionsAreKept() {
+        for text in ["[1]: https://a.org\n[2]: https://b.org\n[3]: src/x.rs", "[Note]: slow\nThen words", ""] {
+            XCTAssertEqual(String(AgentProse.inline(text).characters), text)
+        }
+        let link = AgentProse.inline("[[Fix]: crash on launch](https://a.org)")
+        XCTAssertEqual(String(link.characters), "[Fix]: crash on launch")
+        XCTAssertNotNil(link.runs.first?.link)
+    }
+
     func testIntentionalDoubleTildeStillStrikes() {
         XCTAssertTrue(
             hasStrikethrough(AgentProse.inline("keep ~~this struck~~ though")),

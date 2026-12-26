@@ -494,8 +494,11 @@ public enum AgentProse {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let safe = neutralizeLoneTildes(text)
-        let parsed =
-            (try? AttributedString(markdown: safe, options: options)) ?? AttributedString(text)
+        // `[1]: https://…` at the very start of a text is a link definition to Apple's parser, which draws nothing for
+        // it. Under a line break it is words, so one stands in front while it is parsed.
+        var parsed =
+            (try? AttributedString(markdown: "\n" + safe, options: options)) ?? AttributedString("\n" + text)
+        parsed.characters.removeFirst()
         var shown = AttributedString()
         for run in parsed.runs {
             var piece = AttributedString(String(parsed[run.range].characters).displaySafe)
