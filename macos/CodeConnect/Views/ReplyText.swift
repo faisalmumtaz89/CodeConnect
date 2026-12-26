@@ -105,7 +105,8 @@ final class ReplyTextView: NSTextView {
     }
 }
 
-/// TextKit extends a multiline background through the margins at a wrap. Each code fragment has its own bounds.
+/// The ground of inline code, drawn here because TextKit extends a multiline background through the margins at a wrap:
+/// each fragment has its own, round and a little lower than its line, with the same room before the code as after it.
 final class ReplyLayout: NSLayoutManager {
     static let codeGround = NSAttributedString.Key("CodeConnect.inlineCodeGround")
 
@@ -120,7 +121,10 @@ final class ReplyLayout: NSLayoutManager {
                     withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
                 ) { rect, _ in
                     color.setFill()
-                    rect.offsetBy(dx: origin.x, dy: origin.y).fill()
+                    let left = max(0, rect.minX - Theme.size(3))
+                    let ground = NSRect(x: left, y: rect.minY, width: rect.maxX - left, height: rect.height)
+                        .insetBy(dx: 0, dy: Theme.size(1)).offsetBy(dx: origin.x, dy: origin.y)
+                    NSBezierPath(roundedRect: ground, xRadius: Theme.size(4), yRadius: Theme.size(4)).fill()
                 }
             }
         }

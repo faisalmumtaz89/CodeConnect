@@ -9,21 +9,19 @@ struct Prose: View {
     let isInterrupted: Bool
     var textColor: Color = Theme.text
     var recipient: String?
-    var lineHeight: LineHeight = .reply
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
-
-    enum LineHeight: CGFloat {
-        case reply = 1.55
-        case message = 1.45
-    }
 
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
     static var measure: CGFloat { Theme.size(640) }
     static let size = CGFloat(TypographyPreferences.defaultReadingSize)
-    /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
+    /// Between the words and a quote, a rule, a table or a code block.
     static var gap: CGFloat { Theme.size(14) }
+    /// The line box of every paragraph and list item, in whole points so the lines stand evenly: 21 at size 13.
+    static func line(_ size: CGFloat) -> CGFloat { (size * 1.6).rounded() }
+    /// The room added between Inter's letters, which are tall for their spacing.
+    static func tracking(_ size: CGFloat) -> CGFloat { size * 0.01 }
 
     /// What a reply is drawn as: the words between code blocks and tables as one text, and each of those.
     enum Flow {
@@ -92,13 +90,13 @@ struct Prose: View {
             ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
                 switch flow {
                 case .words(let segments):
-                    let words = Self.flow(segments, fileLinks: folder != nil, color: textColor, lineHeight: lineHeight)
+                    let words = Self.flow(segments, fileLinks: folder != nil, color: textColor)
                     ReplyText(string: words, folder: folder, recipient: recipient)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .rule:
                     Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true)
                 case .quote(let quote):
-                    Prose(text: quote, isInterrupted: false, textColor: Theme.text2, recipient: recipient, lineHeight: lineHeight)
+                    Prose(text: quote, isInterrupted: false, textColor: Theme.text2, recipient: recipient)
                         .padding(.leading, Theme.size(10))
                         .overlay(alignment: .leading) { Rectangle().fill(Theme.strongRule).frame(width: Theme.size(2)) }
                 case .code(let code):
@@ -114,48 +112,44 @@ struct Prose: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Each paragraph has a full line box, including its last line. Adjacent blocks share the larger margin.
+    /// Each paragraph has a full line box, including its last line, and stands `top` below the one before it.
     @MainActor
-    static func flow(
-        _ segments: [AgentProse.Segment], fileLinks: Bool, color: Color = Theme.text, lineHeight: LineHeight = .reply
-    ) -> NSAttributedString {
+    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool, color: Color = Theme.text) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        var previousBottom: CGFloat = 0
         let layout = NSLayoutManager()
-        func add(_ words: NSAttributedString, face: NSFont, style: NSMutableParagraphStyle,
-                 top: CGFloat = 0, bottom: CGFloat = 0) {
+        func add(_ words: NSAttributedString, face: NSFont, style: NSMutableParagraphStyle, top: CGFloat) {
             guard words.length > 0 else { return }
-            if out.length > 0 {
+            let follows = out.length > 0
+            if follows {
                 out.append(NSAttributedString(string: "\n", attributes: [.font: face]))
             }
-            let line = NSMutableAttributedString(attributedString: words)
-            let range = NSRange(location: 0, length: line.length)
-            style.minimumLineHeight = face.pointSize * lineHeight.rawValue
-            line.addAttribute(.paragraphStyle, value: style.copy(), range: range)
+            let paragraph = NSMutableAttributedString(attributedString: words)
+            let range = NSRange(location: 0, length: paragraph.length)
+            style.minimumLineHeight = line(face.pointSize)
+            paragraph.addAttribute(.paragraphStyle, value: style.copy(), range: range)
             // TextKit adds leading above the baseline. Share it between the two sides of the glyphs.
             let lift = max(0, style.minimumLineHeight - layout.defaultLineHeight(for: face)) / 2
-            line.addAttribute(.baselineOffset, value: lift, range: range)
-            let before = max(previousBottom, top)
-            if before > 0 {
-                style.paragraphSpacingBefore = Theme.size(before)
-                let first = (line.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
-                line.addAttribute(.paragraphStyle, value: style.copy(), range: first)
+            paragraph.addAttribute(.baselineOffset, value: lift, range: range)
+            if follows {
+                style.paragraphSpacingBefore = Theme.size(top)
+                let first = (paragraph.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+                paragraph.addAttribute(.paragraphStyle, value: style.copy(), range: first)
             }
-            out.append(line)
-            previousBottom = bottom
+            out.append(paragraph)
         }
         for segment in segments {
             switch segment {
             case .prose(let words):
                 let paragraphs = trimmingBlankEdges(words).split(separator: /\n(?:[ \t]*\n)+/)
-                for (index, words) in paragraphs.enumerated() {
+                for words in paragraphs {
                     add(inline(String(words), size: size, fileLinks: fileLinks, color: color), face: font(size),
-                        style: NSMutableParagraphStyle(), top: index == 0 ? 0 : 8)
+                        style: NSMutableParagraphStyle(), top: 10)
                 }
             case .heading(let words):
                 add(inline(words, size: 14, weight: .semibold, fileLinks: fileLinks, color: color), face: font(14, .semibold),
-                    style: NSMutableParagraphStyle(), top: 4, bottom: 2)
+                    style: NSMutableParagraphStyle(), top: 12)
             case .list(let list):
+                var depth: Int?
                 for item in list.items {
                     let indent = CGFloat(item.depth) * Theme.size(18)
                     let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
@@ -166,7 +160,9 @@ struct Prose: View {
                     style.firstLineHeadIndent = indent
                     style.headIndent = indent + Theme.size(18)
                     style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
-                    add(line, face: font(size), style: style, top: 3, bottom: 3)
+                    // Items stand close; a list, and one inside it, stands off as a paragraph does.
+                    add(line, face: font(size), style: style, top: item.depth == depth ? 3 : 10)
+                    depth = item.depth
                 }
             case .code, .table:
                 break
@@ -199,12 +195,15 @@ struct Prose: View {
             let intent = run.inlinePresentationIntent ?? []
             var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(color)]
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: face, .foregroundColor: NSColor(color), .kern: tracking(face.pointSize),
+            ]
             let isCode = intent.contains(.code)
             if isCode != previousWasCode { padEnd() }
             previousWasCode = isCode
             if isCode {
                 attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
+                attributes[.kern] = nil
                 attributes[ReplyLayout.codeGround] = NSColor(Theme.codeGround)
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }

@@ -52,7 +52,7 @@ struct ConversationActions {
         let prompt = table.rect(ofRow: 1).height - 14
         let reply = table.rect(ofRow: 2).height - 14
         print("User bubble and one-line reply heights: \(prompt), \(reply)")
-        guard abs(prompt - 38.85) < 0.01, abs(reply - 20.15) < 0.01 else { exit(EXIT_FAILURE) }
+        guard abs(prompt - 41) < 0.01, abs(reply - 21) < 0.01 else { exit(EXIT_FAILURE) }
     }
 
     @MainActor private static func checkCommentAcknowledgement(model: AppModel) {
@@ -261,7 +261,7 @@ struct ConversationActions {
                                 text: text, state: .delivered, at: .now), here: nil, id: "sent")
         }
         print("Eight extra wrapped lines add \(report) pt to a report and \(receipt) pt to a sent message")
-        guard [report, receipt].allSatisfy({ abs($0 - 8 * 18.85) < 0.5 }) else { exit(EXIT_FAILURE) }
+        guard [report, receipt].allSatisfy({ abs($0 - 8 * 21) < 0.5 }) else { exit(EXIT_FAILURE) }
     }
 
     @MainActor private static func checkReplySpacing() {
@@ -276,7 +276,7 @@ struct ConversationActions {
         layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, _, _ in
             origins.append(used.minY)
         }
-        let expected: [CGFloat] = [0, 28.15, 52.30, 77, 100.15]
+        let expected: [CGFloat] = [0, 31, 64, 96, 127]
         print("Paragraph, heading and list origins: \(origins)")
         guard origins.count == expected.count, zip(origins, expected).allSatisfy({ abs($0 - $1) < 0.01 })
         else { exit(EXIT_FAILURE) }

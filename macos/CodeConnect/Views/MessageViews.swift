@@ -40,7 +40,7 @@ struct MessageBox: View {
             }
             if !text.isEmpty {
                 let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
-                Prose(text: visible, isInterrupted: false, lineHeight: .message)
+                Prose(text: visible, isInterrupted: false)
                     .environment(\.replyFolder, nil)
                     .padding(.trailing, CopyButton.slot - Theme.size(8))
                     .offset(y: Theme.size(1))
@@ -156,7 +156,7 @@ struct SentRow: View {
             }
             .frame(height: Theme.size(17))
             if !mail.text.isEmpty {
-                Prose(text: mail.text.displaySafe, isInterrupted: false, textColor: Theme.text2, recipient: to?.id, lineHeight: .message)
+                Prose(text: mail.text.displaySafe, isInterrupted: false, textColor: Theme.text2, recipient: to?.id)
                     .padding(.leading, Theme.size(21))
             }
         }

@@ -304,10 +304,11 @@ private struct Prompt: View {
     private func block(_ text: String) -> some View {
         let size = CGFloat(TypographyPreferences.defaultReadingSize)
         let font = isCommand ? Theme.monoFont(max(9, 12.5 + Theme.typography.codeDelta)) : Prose.font(size)
-        let leading = max(0, font.pointSize * 1.45 - NSLayoutManager().defaultLineHeight(for: font))
+        let leading = max(0, Prose.line(font.pointSize) - NSLayoutManager().defaultLineHeight(for: font))
         let shape = RoundedRectangle(cornerRadius: Theme.promptRadius)
         return Text(text)
             .font(isCommand ? Theme.code(12.5) : Theme.reading(size))
+            .tracking(isCommand ? 0 : Prose.tracking(font.pointSize))
             .foregroundStyle(Theme.text)
             .lineSpacing(leading)
             .textSelection(.enabled)
