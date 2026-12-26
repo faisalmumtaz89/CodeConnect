@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.88
+
+- On the Mac, New Session has nine backgrounds. Silk, Strands, Glass, Contours and Ridges are new; Glow, Lines, Dots and Digits are calmer and move more smoothly. Silk is the first one shown, and a background you already chose stays.
+- Settings › Appearance › Start screen also sets how fast the background moves and its color.
+- The backgrounds are drawn by the graphics chip, so they take less processor time.
+
 ## CodeConnect 0.19.87, with the iPhone app 1.1.63
 
 - Codex and Claude Code in a sandbox use the account you added in CodeConnect, so a sandbox no longer asks for its own sign-in. Claude asks you to approve sandboxes once a year for each account: when you first start one there, or with Allow in Sandboxes in the account's menu.
