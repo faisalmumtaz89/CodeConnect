@@ -483,7 +483,7 @@ public enum StartAnimationColor: String, CaseIterable, Codable, Hashable, Sendab
     }
 }
 
-/// How much of the theme's grey the start screen's background takes. Medium is the 0.19.43 look.
+/// How much the start screen's background stands out from the page.
 public enum StartAnimationIntensity: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case subtle
     case medium

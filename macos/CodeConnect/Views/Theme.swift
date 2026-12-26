@@ -150,11 +150,6 @@ enum Theme {
         mono(size, family: typography.codeFont)
     }
 
-    /// Fixed Menlo font for pixel-grid decorative surfaces (`NumericGround`).
-    static func fixedMenlo(_ size: CGFloat) -> Font {
-        .custom(codeFace, fixedSize: Self.size(size))
-    }
-
     /// Scaled monospace font for code blocks, diffs, inline code, and commands.
     static func code(_ base: CGFloat = 12) -> Font {
         mono(max(9, base + typography.codeDelta), family: typography.codeFont)

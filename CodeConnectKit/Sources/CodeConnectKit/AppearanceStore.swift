@@ -74,7 +74,7 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
             startScreen = saved
         } else {
             // Saved before the start screen was its own choice: a custom theme in use may have turned its background
-            // off or kept it still. That choice carries over; every other background starts as Digits, Moving.
+            // off or kept it still. That choice carries over; every other background starts as the default.
             let activeID = mode == .light ? lightThemeID : darkThemeID
             let legacy = ((try? c.decodeIfPresent([LegacyThemeStart].self, forKey: .customThemes)) ?? [])
                 .first { $0.id == activeID }

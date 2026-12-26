@@ -95,14 +95,6 @@ namespace {
         return g;
     }
 
-    /// The same ground at another point: where a cell's middle is.
-    Ground at(Ground g, float2 p) {
-        g.p = p;
-        g.away = outside(p, g.box, 16 * g.tight);
-        g.calm = smoothstep(20 * g.tight, 170 * g.tight, g.away);
-        return g;
-    }
-
     /// The last `width` points before the ground's rounded edge, where marks and lines thin out.
     float rim(Ground g, float width) { return smoothstep(0, width * g.tight, -outside(g.p, float4(0, 0, g.size), 14 * g.tight)); }
 
@@ -139,6 +131,8 @@ namespace {
     float2 position, half4 color, float2 size, float4 box, float t, float3 hover, float scale, float tight, float px,  \
         half4 ink, float strength, device const float *rings, int count
 #define HERE ground(position, size, box, t, hover, scale, tight, px, rings, count)
+// The ground at the middle of a cell, which a whole mark is drawn from.
+#define AT(middle) ground((middle) * scale, size, box, t, hover, scale, tight, px, rings, count)
 
 // MARK: - Digits, Dots, Lines, Glow
 
@@ -146,15 +140,15 @@ namespace {
 [[stitchable]] half4 start_digits(GROUND, texture2d<half> glyphs) {
     Ground g = HERE;
     float2 cell = float2(8, 12), c = floor(g.p / cell);
-    Ground m = at(g, (c + 0.5) * cell);
+    Ground m = AT((c + 0.5) * cell);
     float h = hash(c + 7.0);
     float bend = noise(float3(m.p / 330, t * 0.035)) * 5.2;
     float phase = dot(m.p, float2(0.80, -0.60)) / 620 * 6.2832 - t * 0.42 + bend;
     float light = pow(0.5 + 0.5 * sin(phase), 3.2);
-    float d = (0.05 + 0.27 * light) * m.calm * m.calm * rim(m, 30) + g.touch * 0.5;
+    float d = (0.05 + 0.27 * light) * m.calm * m.calm * rim(m, 30) + m.touch * 0.5;
     // Where the swell is faint only some figures stand.
     float shown = smoothstep(h - 0.10, h + 0.10, d * 2.3);
-    float turn = floor(0.65 - phase / 6.2832 - h * 0.4 + g.touch * 6);
+    float turn = floor(0.65 - phase / 6.2832 - h * 0.4 + m.touch * 6);
     float glyph = floor(hash(c + turn * 13.7) * 10);
     constexpr sampler s(filter::linear, address::clamp_to_zero);
     float2 local = g.p / cell - c;
@@ -167,9 +161,9 @@ namespace {
     Ground g = HERE;
     float cell = 10;
     float2 c = floor(g.p / cell);
-    Ground m = at(g, (c + 0.5) * cell);
+    Ground m = AT((c + 0.5) * cell);
     float v = swell(m.p, t, 540) * (0.55 + 0.45 * swell(m.p.yx + 300, t * 0.7, 760));
-    v = saturate(v * m.calm * rim(m, 30) + g.touch * 0.7);
+    v = saturate(v * m.calm * rim(m, 30) + m.touch * 0.7);
     float r = 0.35 + 2.75 * v;
     float d = smoothstep(r + g.px * 0.7, r - g.px * 0.7, distance(g.p, m.p));
     return inked(ink, d * (0.08 + 0.34 * v) * smoothstep(0.0, 0.06, m.calm * rim(m, 30)), strength, position);
@@ -180,7 +174,7 @@ namespace {
     Ground g = HERE;
     float cell = 15;
     float2 c = floor(g.p / cell);
-    Ground m = at(g, (c + 0.5) * cell);
+    Ground m = AT((c + 0.5) * cell);
     // Flow past an ellipse the box's shape: the box squeezed to a circle, and the flow past a circle there, seen from a
     // little way off it, so the current never comes to a stop.
     float2 half_ = g.box.zw * float2(0.62, 1.05), z = (m.p - g.box.xy - g.box.zw * 0.5) / half_;
@@ -193,7 +187,7 @@ namespace {
     float run = m.p.x / 420 * 6.2832 - t * 0.55 + noise(float3(stream * 2.3, m.p.x / 900, t * 0.03)) * 9;
     float v = pow(0.5 + 0.5 * sin(run), 2.2);
     v = (0.16 + 0.84 * v) * smoothstep(8 * g.tight, 110 * g.tight, m.away) * rim(m, 30);
-    v = saturate(v + g.touch * 0.7);
+    v = saturate(v + m.touch * 0.7);
     float2 q = g.p - m.p;
     float along = dot(q, dir), across = dot(q, float2(-dir.y, dir.x)), reach = 2.6 + 3.4 * v;
     float d = length(float2(max(abs(along) - reach, 0.0), across));
