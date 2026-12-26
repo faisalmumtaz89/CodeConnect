@@ -663,6 +663,9 @@ function of the events:
 
 * an agent reply is drawn without the blank lines Claude puts around a text block
   (`Event.agentText`); a block that is only blank lines draws no row;
+* between the blocks of a reply (`Prose`: words, headings, lists, code, tables) stand 12
+  points, and 20 above a heading; the blank lines written around a block add nothing, and two
+  paragraphs keep the blank line between them;
 * a session's own start (its first start, in a history that begins at seq 1, with
   only link, error and notification events before it; the daemon numbers each run
   from 1 with no gaps), and the link attaching before it was ever down, draw no row;

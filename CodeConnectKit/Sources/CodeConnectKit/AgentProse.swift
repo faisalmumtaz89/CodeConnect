@@ -429,6 +429,15 @@ public enum AgentProse {
             .joined(separator: "\n")
     }
 
+    /// A prose run without the blank lines at its two ends: the gap between blocks is the stack's, never a blank line
+    /// drawn on top of it. `segments` never emits a run that is only whitespace.
+    public static func trimmingBlankEdges(_ words: String) -> String {
+        var lines = words.split(separator: "\n", omittingEmptySubsequences: false)
+        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+        return lines.joined(separator: "\n")
+    }
+
     /// Lines that are not whitespace-only, unchanged. Trimming is the *test*,
     /// never applied to what is returned — a preview that re-indented what it
     /// quoted would be showing something the message does not say.

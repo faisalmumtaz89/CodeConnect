@@ -268,12 +268,12 @@ struct Prose: View {
     var codeLineLimit: Int? = 12
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CC.space.xxs) {
+        VStack(alignment: .leading, spacing: CC.space.sm) {
             ForEach(Array(AgentProse.segments(text).enumerated()), id: \.offset) {
                 _, segment in
                 switch segment {
                 case .prose(let prose):
-                    Text(AgentProse.inline(prose))
+                    Text(AgentProse.inline(AgentProse.trimmingBlankEdges(prose)))
                         .ccType(CC.type.reading)
                         .foregroundStyle(CC.text.primary)
                         .textSelection(.enabled)

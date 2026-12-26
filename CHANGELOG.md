@@ -3,13 +3,15 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
-## CodeConnect 0.19.89
+## CodeConnect 0.19.89, with the iPhone app 1.1.64
 
 - On the Mac, an agent's reply is easier to read: more room around paragraphs, lists and headings, a little more between lines and letters, and a smaller rounded box behind code.
 - On the Mac, a long command that is running fades out at the end of its line instead of running past the conversation.
 - On the Mac, the line under a session's title that says it has Full Access starts at the title's edge.
 - On the Mac, a list's numbers from 10 up stand clear of their words at every text size.
-- On the Mac, Remove asks about a session by its title, on a computer as in a sandbox.
+- On the Mac and the iPhone, Remove asks about a session by its title, on a computer as in a sandbox.
+- On the iPhone, the space around headings, lists, tables and code in an agent's reply is even, and a long command that is running keeps its start and its time on the screen.
+- On the iPhone, lines such as “[1]: https://…” at the start of a part of a reply are no longer left out.
 
 ## CodeConnect 0.19.88
 

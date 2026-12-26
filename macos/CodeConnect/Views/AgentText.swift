@@ -140,7 +140,7 @@ struct Prose: View {
         for segment in segments {
             switch segment {
             case .prose(let words):
-                let paragraphs = trimmingBlankEdges(words).split(separator: /\n(?:[ \t]*\n)+/)
+                let paragraphs = AgentProse.trimmingBlankEdges(words).split(separator: /\n(?:[ \t]*\n)+/)
                 for words in paragraphs {
                     add(inline(String(words), size: size, fileLinks: fileLinks, color: color), face: font(size),
                         style: NSMutableParagraphStyle(), top: 10)
@@ -215,15 +215,6 @@ struct Prose: View {
         }
         if previousWasCode { padEnd() }
         return out
-    }
-
-    /// A prose run without the blank lines at its two ends: the gap between blocks is the stack's, never a blank line
-    /// drawn on top of it. Kit never emits a run that is only whitespace.
-    static func trimmingBlankEdges(_ words: String) -> String {
-        var lines = words.split(separator: "\n", omittingEmptySubsequences: false)
-        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
-        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
-        return lines.joined(separator: "\n")
     }
 
     /// Kit's inline Markdown as the Mac sets it beside text of `size`: `code` in the code face a step smaller on a
