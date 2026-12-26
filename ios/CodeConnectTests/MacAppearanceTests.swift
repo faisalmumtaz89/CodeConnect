@@ -411,7 +411,9 @@ final class MacAppearanceTests: XCTestCase {
     // MARK: - Start Screen
 
     func testStartScreenIsTheAppsOwnChoiceAndNoThemesPart() throws {
-        XCTAssertEqual(AppearancePreferences.default.startScreen, StartAnimationConfig(style: .digits, motion: .moving, intensity: .medium))
+        XCTAssertEqual(
+            AppearancePreferences.default.startScreen,
+            StartAnimationConfig(style: .silk, motion: .moving, intensity: .medium, color: .gray))
 
         // A theme saved before 0.19.44 carried its own background; it still decodes, and the field is ignored.
         let oldTheme = ##"{"id":"old","name":"Old","dark":{"window":"#111113","startAnimation":{"style":"rain","motion":"lively"},"numericStops":["#000001","#000002","#000003","#000004"]}}"##
@@ -420,7 +422,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertNotNil(decoded.dark)
 
         var prefs = AppearancePreferences.default
-        prefs.startScreen = StartAnimationConfig(style: .glow, motion: .still, intensity: .strong)
+        prefs.startScreen = StartAnimationConfig(style: .glass, motion: .fast, intensity: .strong, color: .rose)
         let roundTrip = try JSONDecoder().decode(AppearancePreferences.self, from: JSONEncoder().encode(prefs))
         XCTAssertEqual(roundTrip.startScreen, prefs.startScreen)
 
@@ -431,6 +433,12 @@ final class MacAppearanceTests: XCTestCase {
         // Any other old background starts as the default.
         let other = ##"{"mode":"dark","darkThemeID":"mine","customThemes":[{"id":"mine","name":"Mine","dark":{"window":"#111113","startAnimation":{"style":"rain","motion":"lively"}}}]}"##
         XCTAssertEqual(try JSONDecoder().decode(AppearancePreferences.self, from: Data(other.utf8)).startScreen, .default)
+
+        // A choice saved before there was a color keeps its background and speed, in the theme's gray.
+        let chosen = #"{"style":"digits","motion":"still","intensity":"subtle"}"#
+        XCTAssertEqual(
+            try JSONDecoder().decode(StartAnimationConfig.self, from: Data(chosen.utf8)),
+            StartAnimationConfig(style: .digits, motion: .still, intensity: .subtle, color: .gray))
 
         // Values this version doesn't know (today's retired styles among them) fall back to the default.
         let retired = #"{"style":"aurora","motion":"calm","intensity":"vivid"}"#
@@ -453,36 +461,5 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(StartAnimationIntensity.medium.alphaMultiplier, 1)
         XCTAssertLessThan(StartAnimationIntensity.subtle.alphaMultiplier, 1)
         XCTAssertGreaterThan(StartAnimationIntensity.strong.alphaMultiplier, 1)
-    }
-
-    func testDotsAndLinesStayCalmAroundTheBoxAndGlowHasTwoLights() {
-        let size = CGSize(width: 900, height: 640)
-        let box = CGRect(x: 250, y: 260, width: 400, height: 120)
-        let cache = StartField.GridCache()
-        let still = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: 12), still: true, hover: nil, ripples: [])
-
-        for style in [StartAnimationStyle.dots, .lines] {
-            let elements = StartField.elements(style: style, size: size, clear: box, cache: cache, moment: still)
-            XCTAssertFalse(elements.isEmpty, "\(style.rawValue) draws outside the calm zone")
-            for el in elements {
-                XCTAssertFalse(box.contains(el.point), "\(style.rawValue) drew inside the box at \(el.point)")
-                XCTAssertTrue((0...3).contains(el.stop))
-                XCTAssertGreaterThan(el.opacity, 0)
-            }
-            let preview = StartField.elements(
-                style: style, size: CGSize(width: 200, height: 126), clear: CGRect(x: 70, y: 52, width: 60, height: 22),
-                cache: StartField.GridCache(), moment: still, compact: true)
-            XCTAssertGreaterThan(preview.count, 40, "\(style.rawValue)'s preview draws visibly")
-        }
-        for style in [StartAnimationStyle.digits, .glow, .off] {
-            XCTAssertTrue(StartField.elements(style: style, size: size, clear: box, cache: cache, moment: still).isEmpty)
-        }
-
-        let lights = StartField.lights(moment: still)
-        XCTAssertEqual(lights.count, 2)
-        for light in lights {
-            XCTAssertTrue((0...1).contains(light.center.x) && (0...1).contains(light.center.y))
-            XCTAssertGreaterThan(light.opacity, 0)
-        }
     }
 }

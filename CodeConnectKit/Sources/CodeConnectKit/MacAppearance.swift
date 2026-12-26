@@ -395,38 +395,90 @@ public struct TypographyPreferences: Codable, Hashable, Sendable {
 }
 
 /// The start screen's background, behind the input field on the home screen (`StartPane` / `NumericGround`). One choice
-/// for the whole app, not part of any theme: it is drawn in the active theme's own greys, so any one goes with any theme.
+/// for the whole app, not part of any theme: it is drawn in the active theme's own grey or one tint, so any one goes with
+/// any theme.
 public enum StartAnimationStyle: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case off
-    case digits
-    case dots
-    case lines
+    case silk
+    case strands
+    case glass
     case glow
+    case contours
+    case ridges
+    case lines
+    case dots
+    case digits
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
         case .off: "Off"
-        case .digits: "Digits"
-        case .dots: "Dots"
-        case .lines: "Lines"
+        case .silk: "Silk"
+        case .strands: "Strands"
+        case .glass: "Glass"
         case .glow: "Glow"
+        case .contours: "Contours"
+        case .ridges: "Ridges"
+        case .lines: "Lines"
+        case .dots: "Dots"
+        case .digits: "Digits"
         }
     }
 }
 
-/// Whether the start screen's background drifts. macOS Reduce Motion always keeps it still.
+/// How fast the start screen's background drifts. macOS Reduce Motion always keeps it still.
 public enum StartAnimationMotion: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
-    case moving
     case still
+    case slow
+    case moving
+    case fast
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .moving: "Moving"
         case .still: "Still"
+        case .slow: "Slow"
+        case .moving: "Normal"
+        case .fast: "Fast"
+        }
+    }
+
+    /// How many seconds of drift one second shows.
+    public var pace: Double {
+        switch self {
+        case .still: 0
+        case .slow: 0.5
+        case .moving: 1
+        case .fast: 2
+        }
+    }
+}
+
+/// The colour the start screen's background is drawn in: the theme's own grey, or one tint, brighter on a dark theme
+/// and deeper on a light one.
+public enum StartAnimationColor: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+    case gray
+    case blue
+    case violet
+    case green
+    case amber
+    case rose
+
+    public var id: String { rawValue }
+
+    public var label: String { rawValue.capitalized }
+
+    /// The tint on a dark or a light theme; none for the theme's grey.
+    public func tint(dark: Bool) -> ThemeColor? {
+        switch self {
+        case .gray: nil
+        case .blue: ThemeColor(dark ? 0x7FB2FF : 0x1F5FBF)
+        case .violet: ThemeColor(dark ? 0xA99BFF : 0x5A48C8)
+        case .green: ThemeColor(dark ? 0x6FD6A4 : 0x17764C)
+        case .amber: ThemeColor(dark ? 0xF0B866 : 0x9A5B00)
+        case .rose: ThemeColor(dark ? 0xFF9BB0 : 0xB23A5A)
         }
     }
 }
@@ -456,29 +508,35 @@ public enum StartAnimationIntensity: String, CaseIterable, Codable, Hashable, Se
     }
 }
 
-/// The start screen's background as chosen in Settings › Appearance: Digits, Moving, Medium unless changed.
+/// The start screen's background as chosen in Settings › Appearance: Silk, Normal, Medium, Gray unless changed.
 public struct StartAnimationConfig: Codable, Hashable, Sendable {
     public var style: StartAnimationStyle
     public var motion: StartAnimationMotion
     public var intensity: StartAnimationIntensity
+    public var color: StartAnimationColor
 
-    public init(style: StartAnimationStyle = .digits, motion: StartAnimationMotion = .moving, intensity: StartAnimationIntensity = .medium) {
+    public init(
+        style: StartAnimationStyle = .silk, motion: StartAnimationMotion = .moving, intensity: StartAnimationIntensity = .medium,
+        color: StartAnimationColor = .gray
+    ) {
         self.style = style
         self.motion = motion
         self.intensity = intensity
+        self.color = color
     }
 
     public static let `default` = StartAnimationConfig()
 
     private enum CodingKeys: String, CodingKey {
-        case style, motion, intensity
+        case style, motion, intensity, color
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.style = (try? c.decodeIfPresent(StartAnimationStyle.self, forKey: .style)) ?? .digits
+        self.style = (try? c.decodeIfPresent(StartAnimationStyle.self, forKey: .style)) ?? .silk
         self.motion = (try? c.decodeIfPresent(StartAnimationMotion.self, forKey: .motion)) ?? .moving
         self.intensity = (try? c.decodeIfPresent(StartAnimationIntensity.self, forKey: .intensity)) ?? .medium
+        self.color = (try? c.decodeIfPresent(StartAnimationColor.self, forKey: .color)) ?? .gray
     }
 }
 

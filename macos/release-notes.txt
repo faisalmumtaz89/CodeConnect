@@ -1,1 +1,1 @@
-Sign in once for cloud sandboxes: Codex and Claude Code there now use the account you already added in CodeConnect. Claude asks for your approval once a year. New Session on the Mac has a tidier input box.
+New backgrounds for New Session: Silk, Strands, Glass, Contours and Ridges, next to calmer versions of Glow, Lines, Dots and Digits. Choose one, its speed and its color in Settings › Appearance.

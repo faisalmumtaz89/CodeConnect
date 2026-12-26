@@ -1,9 +1,8 @@
 import CodeConnectKit
 import SwiftUI
 
-/// The start pane's generative ground (`NumericField` + `StartField`): the start screen's background chosen in
-/// Settings › Appearance (Digits, Dots, Lines, Glow or Off), in the active theme's greys, staying calm around what
-/// stands on it (`clear`).
+/// The start screen's background chosen in Settings › Appearance, drawn by `StartGround.metal` in the active theme's grey
+/// or one tint, staying calm around what stands on it (`clear`).
 /// The pointer lights a soft lens; a click on the bare ground sends one ring outward.
 /// Decoration only: hidden from accessibility, never takes focus, pauses under Reduce Motion,
 /// inactive windows, `Still` motion, or while Settings covers the workspace.
@@ -23,15 +22,15 @@ struct NumericGround: View {
     /// key window's look (`RenderLook`), which `appearsActive` follows, so the app's own activity is read from AppKit
     /// too (`appActive`); without it the drift ran on in a render, which never settled.
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.displayScale) private var displayScale
     @State private var appActive = NSApp.isActive
     /// Settings covers the pane without removing it: the drift and theme sync pause while it does.
     @Environment(\.agentsShown) private var agentsShown
     @State private var traces = Traces()
-    @State private var numericCache = NumericField.Cache()
-    @State private var gridCache = StartField.GridCache()
 
     @State private var activeStart: StartAnimationConfig = AppearanceStore.shared.preferences.startScreen
     @State private var activeStops: [ThemeColor] = Theme.palette.numericStops
+    @State private var activeDark: Bool = Theme.palette.isDark
     @State private var activeMaxAlpha: Double = Theme.palette.numericMaxAlpha
 
     private var isPreview: Bool { previewPalette != nil || previewStart != nil }
@@ -42,6 +41,11 @@ struct NumericGround: View {
 
     private var effectiveStops: [ThemeColor] {
         previewPalette?.numericStops ?? activeStops
+    }
+
+    /// The one colour the background is drawn in: the chosen tint, or the theme's brightest grey.
+    private var ink: ThemeColor {
+        effectiveStart.color.tint(dark: previewPalette?.isDark ?? activeDark) ?? effectiveStops[effectiveStops.count - 1]
     }
 
     private var effectiveMaxAlpha: Double {
@@ -69,7 +73,6 @@ struct NumericGround: View {
     var body: some View {
         let start = effectiveStart
         let style = start.style
-        let stops = effectiveStops
         let alphaScale = effectiveMaxAlpha / 0.62 * start.intensity.alphaMultiplier
         let isStill = reduceMotion || start.motion == .still
         let isActive = (isPreview || agentsShown) && appearsActive && appActive
@@ -79,17 +82,7 @@ struct NumericGround: View {
                 Color.clear
             } else {
                 TimelineView(NumericField.schedule(still: isStill, active: isActive)) { timeline in
-                    let baseMoment = moment(at: timeline.date, still: isStill)
-                    switch style {
-                    case .digits:
-                        numericCanvas(stops: stops, alphaScale: alphaScale, moment: baseMoment)
-                    case .dots, .lines:
-                        geometricCanvas(style: style, stops: stops, alphaScale: alphaScale, moment: baseMoment)
-                    case .glow:
-                        glowCanvas(peak: stops[stops.count - 1], alphaScale: alphaScale, moment: baseMoment)
-                    case .off:
-                        Color.clear
-                    }
+                    ground(start, strength: alphaScale, moment: moment(at: timeline.date, still: isStill))
                 }
             }
         }
@@ -142,108 +135,54 @@ struct NumericGround: View {
         )
     }
 
-    private func numericCanvas(stops: [ThemeColor], alphaScale: Double, moment: NumericField.Moment) -> some View {
-        let virtualClear = scaledClear
-        let drawScale = scale
-        let compact = isPreview
-        return Canvas(rendersAsynchronously: true) { context, size in
-            let virtualSize = drawScale == 1 ? size : CGSize(width: size.width / drawScale, height: size.height / drawScale)
-            var ctx = context
-            if drawScale != 1 { ctx.scaleBy(x: drawScale, y: drawScale) }
-            // Each glyph in each neutral is drawn once, as a symbol, and placed per mark: a quarter of the cost of
-            // laying out a glyph of text per mark (5.0 ms a frame against 17.4 ms for a 1164×846 panel, offscreen).
-            for mark in NumericField.marks(
-                size: virtualSize, clear: virtualClear, cache: numericCache, moment: moment, compact: compact
-            ) {
-                guard let symbol = ctx.resolveSymbol(id: Self.symbol(mark.glyph, mark.stop)) else { continue }
-                var placed = ctx
-                placed.opacity = mark.opacity * alphaScale
-                // SVG text on this grid has its baseline 3.4 pt below the cell centre.
-                placed.draw(symbol, at: CGPoint(x: mark.point.x, y: mark.point.y - 0.5), anchor: .center)
-            }
-        } symbols: {
-            // One list, so every symbol's id is its own (a ForEach inside a ForEach repeats the inner ids).
-            ForEach(0..<(NumericField.glyphs.count * NumericField.stops.count), id: \.self) { id in
-                // Menlo Regular sits on the field’s fixed 8.4 × 11.6 grid.
-                Text(NumericField.glyphs[id / NumericField.stops.count])
-                    .font(Theme.fixedMenlo(9.8))
-                    .foregroundStyle(stops[id % stops.count].color)
-                    .tag(id)
-            }
+    /// The chosen background, drawn by its function in `StartGround.metal`.
+    private func ground(_ start: StartAnimationConfig, strength: Double, moment: NumericField.Moment) -> some View {
+        let box = clear, scale = scale, tight = isPreview ? min(1, 0.19 / scale) : 1.0, pixel = 1 / displayScale
+        // The still moment as it is; any other at the chosen pace, within a day, which is what a `Float` holds to a frame.
+        let clock = moment.time == NumericField.stillTime
+            ? moment.time : (moment.time * start.motion.pace).truncatingRemainder(dividingBy: 86_400)
+        let hover = moment.hover.map { ($0.x, $0.y, 1.0) } ?? (0, 0, 0)
+        let rings = moment.ripples.flatMap {
+            [Float($0.point.x), Float($0.point.y), Float(moment.time - $0.birth)]
+        }
+        return GeometryReader { geometry in
+            Rectangle().fill(.white).colorEffect(
+                Shader(
+                    function: ShaderFunction(library: .default, name: "start_\(start.style.rawValue)"),
+                    arguments: [
+                        .float2(geometry.size), .float4(box.minX, box.minY, box.width, box.height), .float(clock),
+                        .float3(hover.0, hover.1, hover.2), .float(scale), .float(tight), .float(pixel),
+                        .color(ink.color), .float(strength), .floatArray(rings),
+                    ] + (start.style == .digits ? [.image(Self.figures)] : [])))
         }
     }
 
-    private func geometricCanvas(
-        style: StartAnimationStyle, stops: [ThemeColor], alphaScale: Double, moment: NumericField.Moment
-    ) -> some View {
-        let virtualClear = scaledClear
-        let drawScale = scale
-        let compact = isPreview
-        let resolvedColors = stops.map(\.color)
-        return Canvas(rendersAsynchronously: true) { context, size in
-            let virtualSize = drawScale == 1 ? size : CGSize(width: size.width / drawScale, height: size.height / drawScale)
-            var ctx = context
-            if drawScale != 1 { ctx.scaleBy(x: drawScale, y: drawScale) }
-
-            let elements = StartField.elements(
-                style: style,
-                size: virtualSize,
-                clear: virtualClear,
-                cache: gridCache,
-                moment: moment,
-                compact: compact
-            )
-
-            for el in elements {
-                let color = resolvedColors[min(el.stop, resolvedColors.count - 1)]
-                let alpha = min(1, el.opacity * alphaScale)
-                let shading = GraphicsContext.Shading.color(color.opacity(alpha))
-
-                switch el.shape {
-                case .dot(let r):
-                    let rect = CGRect(x: el.point.x - r, y: el.point.y - r, width: r * 2, height: r * 2)
-                    ctx.fill(Path(ellipseIn: rect), with: shading)
-
-                case .dash(let length, let angle):
-                    let dx = CGFloat(cos(angle)) * length * 0.5
-                    let dy = CGFloat(sin(angle)) * length * 0.5
-                    var path = Path()
-                    path.move(to: CGPoint(x: el.point.x - dx, y: el.point.y - dy))
-                    path.addLine(to: CGPoint(x: el.point.x + dx, y: el.point.y + dy))
-                    ctx.stroke(path, with: shading, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
-                }
-            }
+    /// The ten figures in a row, each in the middle of its 8 × 12 cell, which `start_digits` picks from.
+    private static let figures: Image = {
+        let cell = CGSize(width: 8, height: 12), scale: CGFloat = 2
+        let context = CGContext(
+            data: nil, width: Int(cell.width * 10 * scale), height: Int(cell.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        let face = CTFontCreateWithName("Menlo-Regular" as CFString, 9.8, nil)
+        for figure in 0..<10 {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: "\(figure)", attributes: [.font: face, .foregroundColor: NSColor.white]))
+            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            context.textPosition = CGPoint(x: (CGFloat(figure) + 0.5) * cell.width - width / 2, y: 2.5)
+            CTLineDraw(line, context)
         }
-    }
-
-    /// The Glow: two soft lights of the theme's brightest grey, each fading to nothing over its radius.
-    private func glowCanvas(peak: ThemeColor, alphaScale: Double, moment: NumericField.Moment) -> some View {
-        let color = peak.color
-        return Canvas(rendersAsynchronously: true) { context, size in
-            for light in StartField.lights(moment: moment) {
-                var ctx = context
-                // The light's radius is a fraction of each side, so it is an ellipse the shape of the ground.
-                ctx.scaleBy(x: size.width, y: size.height)
-                let gradient = Gradient(stops: [
-                    .init(color: color.opacity(min(1, light.opacity * alphaScale)), location: 0),
-                    .init(color: color.opacity(0), location: 1),
-                ])
-                ctx.fill(
-                    Path(CGRect(x: 0, y: 0, width: 1, height: 1)),
-                    with: .radialGradient(gradient, center: light.center, startRadius: 0, endRadius: light.radius))
-            }
-        }
-    }
+        return Image(decorative: context.makeImage()!, scale: scale)
+    }()
 
     private func syncAppearance() {
         let p = AppearanceStore.shared.activePalette
         let start = AppearanceStore.shared.preferences.startScreen
         if activeStart != start { activeStart = start }
         if activeStops != p.numericStops { activeStops = p.numericStops }
+        if activeDark != p.isDark { activeDark = p.isDark }
         if activeMaxAlpha != p.numericMaxAlpha { activeMaxAlpha = p.numericMaxAlpha }
     }
-
-    private static func symbol(_ glyph: Int, _ stop: Int) -> Int { glyph * NumericField.stops.count + stop }
 }
 
 #if DEBUG

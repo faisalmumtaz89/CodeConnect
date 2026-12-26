@@ -391,7 +391,7 @@ struct AppearanceSettings: View {
         let palette = previewPalette
         return SettingsGroup(
             title: "Start screen",
-            line: "A background behind the input field, on the home screen only. Optional, and drawn in the theme’s own greys, so any one goes with any theme."
+            line: "A background behind the input field, on the home screen only. Optional, and any one goes with any theme."
         ) {
             // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
             PreviewGrid(minimumWidth: StartPreview.size.width + Theme.size(7), gap: Theme.size(12)) {
@@ -406,7 +406,7 @@ struct AppearanceSettings: View {
                         VStack(alignment: .leading, spacing: Theme.size(9)) {
                             PreviewRing(chosen: chosen, radius: Theme.size(9)) {
                                 StartPreview(palette: palette, start: StartAnimationConfig(
-                                    style: style, motion: .still, intensity: start.intensity))
+                                    style: style, motion: .still, intensity: start.intensity, color: start.color))
                             }
                             HStack(spacing: Theme.size(6)) {
                                 Text(style.label)
@@ -431,30 +431,49 @@ struct AppearanceSettings: View {
                     .accessibilityIdentifier(id)
                 }
             }
-            .padding(.leading, Theme.size(16))
-            .padding(.trailing, Theme.size(1))
+            .padding(.horizontal, Theme.size(16))
             .padding(.top, Theme.size(18))
             .padding(.bottom, Theme.size(20))
 
-            SettingsRow(
-                title: "Motion",
-                line: "Moving drifts slowly. Reduce Motion in macOS keeps it still."
-            ) {
-                SettingsSegmented(
-                    options: StartAnimationMotion.allCases,
-                    chosen: start.motion,
-                    title: { $0.label },
-                    id: { "settings.appearance.start.motion.\($0.rawValue)" },
-                    choose: { motion in
-                        var next = start
-                        next.motion = motion
-                        store.setStartScreen(next)
-                    }
-                )
-            }
-
             if start.style != .off {
-                SettingsRow(title: "Strength", line: "How much of the theme’s grey it takes.") {
+                SettingsRow(title: "Speed", line: "How fast it moves. It stays still while Reduce Motion is on in macOS.") {
+                    SettingsSegmented(
+                        options: StartAnimationMotion.allCases,
+                        chosen: start.motion,
+                        title: { $0.label },
+                        id: { "settings.appearance.start.motion.\($0.rawValue)" },
+                        choose: { motion in
+                            var next = start
+                            next.motion = motion
+                            store.setStartScreen(next)
+                        }
+                    )
+                }
+
+                SettingsRow(title: "Color", line: "The theme’s gray, or one color.") {
+                    SegmentedTrack(
+                        options: StartAnimationColor.allCases,
+                        chosen: start.color,
+                        fill: Theme.hover,
+                        id: { "settings.appearance.start.color.\($0.rawValue)" },
+                        choose: { color in
+                            var next = start
+                            next.color = color
+                            store.setStartScreen(next)
+                        },
+                        radius: SettingsSegmented<StartAnimationColor>.radius
+                    ) { color, _ in
+                        Circle()
+                            .fill((color.tint(dark: palette.isDark) ?? palette.numericStops[2]).color)
+                            .frame(width: Theme.size(13), height: Theme.size(13))
+                            .padding(.horizontal, Theme.size(9))
+                            .frame(height: Theme.size(26))
+                            .accessibilityLabel(color.label)
+                    }
+                    .fixedSize()
+                }
+
+                SettingsRow(title: "Strength", line: "How much it stands out from the page.") {
                     SettingsSegmented(
                         options: StartAnimationIntensity.allCases,
                         chosen: start.intensity,

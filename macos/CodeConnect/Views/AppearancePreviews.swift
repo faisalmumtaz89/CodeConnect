@@ -140,27 +140,35 @@ struct ModePreview: View {
     }
 }
 
-/// A start screen background's preview: 124×78 of the home screen's ground with that background drawn in the theme's
-/// greys, at the previews' 0.62 scale.
+/// A start screen background's preview: 120×76 of the home screen's ground with that background drawn in its colour. A
+/// background of small marks is drawn at the previews' 0.62 scale, one of large shapes small enough to show them whole.
 struct StartPreview: View {
     let palette: ResolvedPalette
     let start: StartAnimationConfig
 
-    static var size: CGSize { CGSize(width: Theme.size(124), height: Theme.size(78)) }
+    static var size: CGSize { CGSize(width: Theme.size(120), height: Theme.size(76)) }
 
     var body: some View {
         ZStack {
             palette.sidebar
             if start.style != .off {
-                NumericGround(clear: Self.clear, previewPalette: palette, previewStart: start, scale: 0.62)
+                NumericGround(clear: Self.clear, previewPalette: palette, previewStart: start, scale: scale)
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .allowsHitTesting(false)
     }
 
+    private var scale: CGFloat {
+        switch start.style {
+        case .off, .digits, .dots, .lines: 0.62
+        case .contours, .ridges, .strands: 0.26
+        case .silk, .glass, .glow: 0.11
+        }
+    }
+
     /// Where the input field would stand, in the preview's own points: a quiet patch at its centre.
     private static var clear: CGRect {
-        CGRect(x: Theme.size(43.4), y: Theme.size(32.2), width: Theme.size(37.2), height: Theme.size(13.6))
+        CGRect(x: Theme.size(41.4), y: Theme.size(31.2), width: Theme.size(37.2), height: Theme.size(13.6))
     }
 }
