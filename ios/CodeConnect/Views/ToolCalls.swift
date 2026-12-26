@@ -511,6 +511,7 @@ struct GroupLine: View {
                         RunningWords(
                             text: name.oneLine, base: ink.t2, bright: ink.t1, font: sizes.monoFont,
                             stillFont: sizes.monoFont)
+                            .ccFade()
                     }
                 }
                 Spacer(minLength: 6)

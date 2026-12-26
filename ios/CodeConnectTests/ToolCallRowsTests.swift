@@ -156,6 +156,20 @@ final class ToolCallRowsTests: XCTestCase {
         return tool
     }
 
+    /// A command longer than the screen fades out at the line's end, so the run's sentence, spinner and time stay on it.
+    func testARunAtWorkOnALongCommandIsNoWiderThanTheScreen() throws {
+        var items = ToolCallBoards.eightCalls(now: Date(), live: true)
+        let last = items.removeLast()
+        guard case .tool(var build) = last.content else { return XCTFail("the eighth call is a tool's") }
+        build.argument = String(repeating: "swift build ", count: 40)
+        items.append(TimelineItem(id: last.id, seq: last.seq, date: last.date, content: .tool(build)))
+        var folding = ConversationRows.Folding()
+        let folded = folding.fold(items, places: TimelineItem.places(items), turnRunning: true, latest: 5)
+        guard case .run(let run)? = folded.rows.first else { return XCTFail("eight calls make a run") }
+        let line = UIHostingController(rootView: GroupLine(group: run) {})
+        XCTAssertLessThanOrEqual(line.sizeThatFits(in: CGSize(width: 402, height: 200)).width, 402)
+    }
+
     // MARK: Board 1
 
     func testEveryCallLineOfBoard1IsAtLeast44PointsAndNothingIsCutWithAnEllipsis() throws {

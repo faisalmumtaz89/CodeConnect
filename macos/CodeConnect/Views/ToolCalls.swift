@@ -134,27 +134,16 @@ struct Spinner: NSViewRepresentable {
 
 /// Words of the call at work, swept by the fleet's shimmer at the board's pace: one linear pass each 1.6 s while they
 /// are on screen; with Reduce Motion they stay still, in the first text colour at weight 500. Words the line has no
-/// room for fade over their last 24 pt.
+/// room for fade out (`Fading`).
 private struct RunningWords: View {
     let text: String
     var font: Font
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            words
-            words.frame(maxWidth: .infinity, alignment: .leading).clipped().mask(
-                HStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: Theme.size(24))
-                })
-        }
-    }
-
-    private var words: some View {
+        // As a running title in the list: the band sweeps the faded words, so it is never drawn inside the fade's canvas.
         Shimmer(on: true, period: 1.6, linear: true, bright: Ink.t1) {
-            Text(text).font(reduceMotion ? font.weight(.medium) : font).lineLimit(1).fixedSize()
+            Fading { Text(text).font(reduceMotion ? font.weight(.medium) : font) }
         } base: {
             Ink.t2
         }

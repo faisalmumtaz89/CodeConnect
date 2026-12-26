@@ -374,6 +374,19 @@ private struct Rows: View {
         measureOverflowingLine(wide: wide)
         measureLinesPastTheFirstForty(wide: wide)
         measureRunningLabel(wide: wide)
+        measureLongRunningCommand(wide: wide)
+    }
+
+    /// A run at work on a command longer than its line keeps the line's width, so its sentence and its time stay on it.
+    private func measureLongRunningCommand(wide: CGFloat) {
+        var items = ToolCallBoards.eightCalls(now: now, live: true)
+        let last = items.removeLast()
+        guard case .tool(var build) = last.content else { return ToolCallRender.check("the eighth call is a tool's", false) }
+        build.argument = String(repeating: "swift build ", count: 40)
+        items.append(TimelineItem(id: last.id, seq: last.seq, date: last.date, content: .tool(build)))
+        let line = NSHostingController(rootView: ThemeRoot(content: rows(items, live: true)))
+        let width = line.sizeThatFits(in: CGSize(width: wide, height: 100)).width
+        ToolCallRender.check("a run at work on a long command is no wider than its line (\(width) of \(wide) pt)", width <= wide)
     }
 
     /// What VoiceOver reads for a running line names its time so far as of the reading: read again 2 s later, with nothing
