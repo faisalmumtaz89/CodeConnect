@@ -3,6 +3,14 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.89
+
+- On the Mac, an agent's reply is easier to read: more room around paragraphs, lists and headings, a little more between lines and letters, and a smaller rounded box behind code.
+- On the Mac, a long command that is running fades out at the end of its line instead of running past the conversation.
+- On the Mac, the line under a session's title that says it has Full Access starts at the title's edge.
+- On the Mac, a list's numbers from 10 up stand clear of their words at every text size.
+- On the Mac, Remove asks about a session by its title, on a computer as in a sandbox.
+
 ## CodeConnect 0.19.88
 
 - On the Mac, New Session has nine backgrounds. Silk, Strands, Glass, Contours and Ridges are new; Glow, Lines, Dots and Digits are calmer and move more smoothly. Silk is the first one shown, and a background you already chose stays.

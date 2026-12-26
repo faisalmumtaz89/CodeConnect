@@ -1,1 +1,1 @@
-New backgrounds for New Session: Silk, Strands, Glass, Contours and Ridges, next to calmer versions of Glow, Lines, Dots and Digits. Choose one, its speed and its color in Settings › Appearance.
+Replies are easier to read, with more room around lists, headings and code. A long running command stays inside the conversation, the Full Access line sits under the session's title, and Remove names the session it is about to remove.
