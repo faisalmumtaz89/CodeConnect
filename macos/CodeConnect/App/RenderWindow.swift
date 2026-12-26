@@ -412,9 +412,9 @@
 
         /// `-CC_APPEARANCE system|light|dark`, `-CC_THEME <id>`, `-CC_CODE_FONT menlo|sf-mono|<family>`,
         /// `-CC_CODE_SIZE <pt>`, `-CC_READING_SIZE <pt>`, `-CC_TERMINAL_SIZE <pt>`, `-CC_INCREASE_CONTRAST YES`,
-        /// `-CC_SYSTEM_LIGHT YES`, `-CC_START_SCREEN <style>[,<motion>[,<strength>]]` (off|digits|dots|lines|glow,
-        /// moving|still, subtle|medium|strong), `-CC_INTERFACE_SIZE <percent>` (80|90|100|110|125): deterministic
-        /// appearance overrides for throwaway renders.
+        /// `-CC_SYSTEM_LIGHT YES`, `-CC_START_SCREEN <style>[,<motion>[,<strength>[,<color>]]]` (the raw
+        /// values of `StartAnimationStyle` and the three with it), `-CC_INTERFACE_SIZE <percent>` (80|90|100|110|125):
+        /// deterministic appearance overrides for throwaway renders.
         static var appearancePreferences: AppearancePreferences {
             let defaults = UserDefaults.standard
             var prefs = AppearancePreferences.default
@@ -469,6 +469,7 @@
                 if parts.count > 2, let strength = StartAnimationIntensity(rawValue: parts[2]) {
                     prefs.startScreen.intensity = strength
                 }
+                if parts.count > 3, let color = StartAnimationColor(rawValue: parts[3]) { prefs.startScreen.color = color }
             }
             if defaults.bool(forKey: "CC_SEPARATE_THEMES") {
                 prefs.separateLightDark = true
