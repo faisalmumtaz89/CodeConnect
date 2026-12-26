@@ -106,14 +106,18 @@ final class ReplyTextView: NSTextView {
 }
 
 /// The ground of inline code, drawn here because TextKit extends a multiline background through the margins at a wrap:
-/// each fragment has its own, round and a little lower than its line, with the same room before the code as after it.
+/// each fragment has its own, round, with the same room before the code as after it, and a little lower than its line
+/// where the line is taller than the code (in a table's cell it is not).
 final class ReplyLayout: NSLayoutManager {
     static let codeGround = NSAttributedString.Key("CodeConnect.inlineCodeGround")
 
     override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         textStorage?.enumerateAttribute(Self.codeGround, in: characters) { value, range, _ in
-            guard let color = value as? NSColor else { return }
+            guard let color = value as? NSColor,
+                let face = textStorage?.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            else { return }
+            let letters = defaultLineHeight(for: face)
             let code = NSIntersectionRange(glyphs, glyphRange(forCharacterRange: range, actualCharacterRange: nil))
             enumerateLineFragments(forGlyphRange: code) { _, _, container, line, _ in
                 self.enumerateEnclosingRects(
@@ -123,7 +127,8 @@ final class ReplyLayout: NSLayoutManager {
                     color.setFill()
                     let left = max(0, rect.minX - Theme.size(3))
                     let ground = NSRect(x: left, y: rect.minY, width: rect.maxX - left, height: rect.height)
-                        .insetBy(dx: 0, dy: Theme.size(1)).offsetBy(dx: origin.x, dy: origin.y)
+                        .insetBy(dx: 0, dy: min(Theme.size(1), max(0, rect.height - letters) / 2))
+                        .offsetBy(dx: origin.x, dy: origin.y)
                     NSBezierPath(roundedRect: ground, xRadius: Theme.size(4), yRadius: Theme.size(4)).fill()
                 }
             }
