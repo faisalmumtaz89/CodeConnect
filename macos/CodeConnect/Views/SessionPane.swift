@@ -30,29 +30,28 @@ struct SessionPane: View {
     @FocusedValue(\.windowCovered) private var covered
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
+    @Environment(\.headerClearance) private var headerClearance
     @Environment(Machines.self) private var machines
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // The header, closed by its hairline: the run's band and, for a run that decides for itself, that notice as
-            // its last line, as the iPhone's header carries it (`AppModel.silentNotice`): as the conversation's
-            // notices read, its mark and its words on their columns. Not while the changes stand in its place.
+            // its last line, as the iPhone's header carries it (`AppModel.silentNotice`), on the band's edge and in the
+            // type of the line above it. Not while the changes stand in its place.
             VStack(alignment: .leading, spacing: 0) {
                 Band(row: row, model: model, changesOpen: $changesOpen)
                 if !inPlace, let notice = model.silentNotice(for: row.id) {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                        Image(systemName: "info.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                            .frame(width: Theme.size(14)).accessibilityHidden(true)
-                        Text(notice).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-                            .accessibilityIdentifier("session.permission.notice")
-                        Spacer(minLength: 0)
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
+                        Image(systemName: "info.circle").accessibilityHidden(true)
+                        Text(notice).accessibilityIdentifier("session.permission.notice")
                     }
-                    .padding(.horizontal, Theme.size(28))
+                    .font(Theme.ui(11.5))
+                    .foregroundStyle(Theme.text3)
                     .padding(.bottom, Theme.size(12))
-                    .onConversationColumn()
-                    .padding(.trailing, changesOpen ? Self.panelWidth : 0)
                 }
             }
+            .padding(.leading, max(Theme.size(20), headerClearance.leading))
+            .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
             // The conversation stays mounted under its changes, so neither loses its place when the pane crosses the
             // width that holds them side by side: there the panel stands beside it, narrower it covers it. Covered, its
@@ -207,7 +206,6 @@ private struct Band: View {
     let row: FleetRow
     let model: AppModel
     @Binding var changesOpen: Bool
-    @Environment(\.headerClearance) private var headerClearance
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
 
@@ -225,8 +223,6 @@ private struct Band: View {
             Spacer(minLength: 0)
             PanelToggle(diff: row.summary.diffStat, open: $changesOpen)
         }
-        .padding(.leading, max(Theme.size(20), headerClearance.leading))
-        .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
         .padding(.bottom, 1)
         .frame(height: Theme.size(52))
     }
