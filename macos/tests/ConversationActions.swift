@@ -285,5 +285,16 @@ struct ConversationActions {
             let x = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: start)).x
             guard abs(x - indent) < 0.01 else { exit(EXIT_FAILURE) }
         }
+        storage.setAttributedString(Prose.flow(AgentProse.segments("9. Nine\n10. Ten\n100. Hundred"), fileLinks: false))
+        for (number, word) in [("9.", "Nine"), ("10.", "Ten"), ("100.", "Hundred")] {
+            func glyph(_ of: String) -> NSRange {
+                layout.glyphRange(
+                    forCharacterRange: (storage.string as NSString).range(of: of), actualCharacterRange: nil)
+            }
+            let marker = layout.boundingRect(forGlyphRange: glyph(number), in: container)
+            let words = layout.boundingRect(forGlyphRange: glyph(word), in: container)
+            print("\(number) ends at \(marker.maxX), its words start at \(words.minX)")
+            guard abs(marker.midY - words.midY) < 1, words.minX - marker.maxX > 4.5 else { exit(EXIT_FAILURE) }
+        }
     }
 }

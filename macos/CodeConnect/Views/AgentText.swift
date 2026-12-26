@@ -149,16 +149,19 @@ struct Prose: View {
                 add(inline(words, size: 14, weight: .semibold, fileLinks: fileLinks, color: color), face: font(14, .semibold),
                     style: NSMutableParagraphStyle(), top: 12)
             case .list(let list):
+                let markers = list.items.map { $0.glyph ?? ($0.marker == .task(done: true) ? "☑" : "☐") }
+                // One step for the whole list, as wide as its widest marker needs: "10." stands clear of its words too.
+                let widest = markers.map { ($0 as NSString).size(withAttributes: [.font: font(size)]).width }.max() ?? 0
+                let step = max(Theme.size(18), ceil(widest + Theme.size(5)))
                 var depth: Int?
-                for item in list.items {
-                    let indent = CGFloat(item.depth) * Theme.size(18)
-                    let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
+                for (item, marker) in zip(list.items, markers) {
+                    let indent = CGFloat(item.depth) * step
                     let line = NSMutableAttributedString(
                         string: marker + "\t", attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
                     line.append(inline(item.text, size: size, fileLinks: fileLinks, color: color))
                     let style = NSMutableParagraphStyle()
                     style.firstLineHeadIndent = indent
-                    style.headIndent = indent + Theme.size(18)
+                    style.headIndent = indent + step
                     style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
                     // Items stand close; a list, and one inside it, stands off as a paragraph does.
                     add(line, face: font(size), style: style, top: item.depth == depth ? 3 : 10)
