@@ -17,7 +17,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 pub(crate) mod package;
 
-/// launchd gives the daemon no PATH, so git is looked for where it lives.
+/// The daemon has no shell's `PATH`, so git is looked for where it lives, then along the service's own `PATH`, which
+/// names the folder the person's shell had it in when CodeConnect was installed (NixOS has it in none of these).
 const GIT_CANDIDATES: &[&str] = &[SHIM_GIT, "/opt/homebrew/bin/git", "/usr/local/bin/git"];
 
 /// On every Mac, but on one without Apple's developer tools it is their
@@ -51,6 +52,9 @@ pub fn git_bin(configured: Option<&str>) -> Option<PathBuf> {
         .iter()
         .map(PathBuf::from)
         .find(|path| path.is_file() && (path != Path::new(SHIM_GIT) || shim_has_git()))
+        .or_else(|| {
+            protocol::claude_bin::search_path("git").filter(|path| path != Path::new(SHIM_GIT))
+        })
 }
 
 /// Whether Apple's developer tools are installed with a git for `/usr/bin/git`

@@ -79,7 +79,7 @@ pub(super) async fn identity(
 async fn subscription_profile(port: u16, token: &Redacted) -> Result<serde_json::Value> {
     let origin = format!("http://127.0.0.1:{port}");
     loop {
-        let mut command = tokio::process::Command::new("/usr/bin/curl");
+        let mut command = tokio::process::Command::new(protocol::system_tool::curl());
         command
             .env_clear()
             .args([

@@ -47,12 +47,6 @@ const FETCH_SECONDS: u64 = 60 * 60;
 const FIRST_RUN: Duration = Duration::from_secs(120);
 const READ_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// The system tar ([`crate`]'s machines have it here; Alpine's busybox nowhere else).
-#[cfg(target_os = "macos")]
-const TAR: &str = "/usr/bin/tar";
-#[cfg(not(target_os = "macos"))]
-const TAR: &str = "/bin/tar";
-
 /// This computer's files, by the name the list gives them, Claude Code's releases and Codex's archives.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const PLATFORM: (&str, &str, &str) = ("macos-aarch64", "darwin-arm64", "aarch64-apple-darwin");
@@ -497,7 +491,7 @@ async fn place(
     std::fs::create_dir(&copy)?;
     let program = match agent {
         AgentKind::Codex => {
-            let mut tar = tokio::process::Command::new(TAR);
+            let mut tar = tokio::process::Command::new(protocol::system_tool::tar());
             tar.arg("-xzf")
                 .arg(&got)
                 .arg("-C")

@@ -37,6 +37,7 @@ pub mod rewind;
 pub mod risk;
 pub mod sdk_map;
 pub mod secret;
+pub mod system_tool;
 pub mod tailnet;
 pub mod time;
 pub mod uid;

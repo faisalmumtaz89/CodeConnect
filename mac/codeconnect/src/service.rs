@@ -240,6 +240,11 @@ fn install(args: &[String]) -> Result<()> {
     // loaded; `unload_job` returns only once it is.
     unload_job()?;
 
+    #[cfg(target_os = "linux")]
+    if !definition.exists() {
+        settle_port(&protocol::config_path())?;
+    }
+
     let document = definition_document(&ccd, &path_value());
     write_atomically(&definition, &document)
         .with_context(|| format!("writing {}", definition.display()))?;
@@ -950,6 +955,44 @@ fn ensure_linger() -> Result<()> {
     Ok(())
 }
 
+/// A first install's port. When another program listens on the one CodeConnect uses everywhere, ccd would end at every
+/// start, so the next free one is kept in `config` as `ws_port`, where it stays the same for the devices paired with it.
+/// A `config` that names a port, or that cannot be read, is left as it is.
+#[cfg(target_os = "linux")]
+fn settle_port(config: &Path) -> Result<()> {
+    let mut settings = match std::fs::read_to_string(config) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(serde_json::Value::Object(settings)) => settings,
+            _ => return Ok(()),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(_) => return Ok(()),
+    };
+    let usual = protocol::config::Config::default().ws_port;
+    if settings.contains_key("ws_port") || !port_taken(usual) {
+        return Ok(());
+    }
+    let Some(port) = (usual + 1..usual + 100).find(|port| !port_taken(*port)) else {
+        return Ok(());
+    };
+    settings.insert("ws_port".into(), port.into());
+    write_atomically(config, &serde_json::to_string_pretty(&settings)?)
+        .with_context(|| format!("writing {}", config.display()))?;
+    println!(
+        "another program on this computer listens on port {usual}, so CodeConnect uses {port} \
+         (`ws_port` in {})",
+        config.display()
+    );
+    Ok(())
+}
+
+/// Whether a program listens on `port`, on any of this computer's addresses.
+#[cfg(target_os = "linux")]
+fn port_taken(port: u16) -> bool {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+}
+
 /// Stop and disable the unit ahead of replacing it. `--now` waits for the stop,
 /// and the socket is waited on after it: the new daemon refuses to start while
 /// the old one still holds `ccd.lock`.
@@ -1114,6 +1157,10 @@ fn path_value() -> String {
     ] {
         dirs.push(PathBuf::from(fallback));
     }
+    let nixos = Path::new(protocol::system_tool::NIXOS);
+    if nixos.is_dir() {
+        dirs.push(nixos.to_path_buf());
+    }
 
     let mut seen = BTreeSet::new();
     dirs.into_iter()
@@ -1271,12 +1318,12 @@ fn stop_daemon(pid: u32) -> Result<()> {
             protocol::socket_path().display()
         );
     }
-    let killed = Command::new("/bin/kill")
+    let killed = Command::new(protocol::system_tool::at("/bin/kill"))
         .arg("-TERM")
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .status()
-        .context("running /bin/kill")?;
+        .context("running kill")?;
     if !killed.success() {
         bail!("could not signal ccd pid {pid} ({killed})");
     }
@@ -1447,6 +1494,8 @@ fn unit_document(ccd: &Path, path_value: &str) -> String {
 #   run, and the other helpers it starts to outlive it, are left running.
 # * The log files are truncated in place by ccd itself once they pass its cap;
 #   systemd appends to them.
+# * UnsetEnvironment: with that mark, which a sign-in can leave in systemd's own
+#   environment, NixOS's login shells keep the short PATH below.
 [Unit]
 Description=CodeConnect daemon (ccd)
 
@@ -1456,6 +1505,7 @@ Restart=on-failure
 RestartSec={throttle}
 KillMode=process
 Environment={path} {home} CODECONNECT_LOG=info CODECONNECT_SERVICE={label}
+UnsetEnvironment=__NIXOS_SET_ENVIRONMENT_DONE
 StandardOutput=append:{stdout}
 StandardError=append:{stderr}
 
@@ -1808,6 +1858,42 @@ mod tests {
         ] {
             assert!(document.contains(line), "{line} missing:\n{document}");
         }
+    }
+
+    /// A first install steps aside for a program that listens on the usual port, and keeps the port it took beside the
+    /// person's other settings; a port the person chose stays, whoever listens on it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_first_install_steps_aside_for_a_program_on_its_port() {
+        let dir = std::env::temp_dir().join(format!(
+            "codeconnect-port-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        let usual = protocol::config::Config::default().ws_port;
+        // Held on one address only, as a program on the tailnet address would; another test run may hold it already.
+        let _held = std::net::TcpListener::bind(("127.0.0.1", usual));
+        let kept = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap()
+        };
+
+        settle_port(&config).unwrap();
+        let port = kept()["ws_port"].as_u64().unwrap() as u16;
+        assert!(port > usual && !port_taken(port), "{port}");
+
+        std::fs::write(&config, r#"{"hold_ms": 5}"#).unwrap();
+        settle_port(&config).unwrap();
+        assert_eq!(kept()["hold_ms"], 5);
+        assert!(kept()["ws_port"].is_u64());
+
+        for person_s in [format!(r#"{{"ws_port": {usual}}}"#), "{not json".into()] {
+            std::fs::write(&config, &person_s).unwrap();
+            settle_port(&config).unwrap();
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), person_s);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]

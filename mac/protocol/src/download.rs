@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 /// what gets installed is not something a dotfile gets to redirect. `--proto '=https'` and `--proto-redir` keep
 /// every hop on https, so a redirect cannot walk the download down to plaintext.
 pub fn command(url: &str, into: &Path, max_bytes: u64, max_seconds: u64) -> Command {
-    let mut command = Command::new("/usr/bin/curl");
+    let mut command = Command::new(crate::system_tool::curl());
     command
         .args([
             "-q",

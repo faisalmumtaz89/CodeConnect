@@ -155,19 +155,12 @@ pub fn digest_of(path: &Path) -> Result<[u8; 32]> {
     Ok(hasher.finalize().into())
 }
 
-/// The system tar. Alpine's is busybox's, at `/bin/tar` and nowhere else; every
-/// other Linux this runs on links `/bin` into `/usr`.
-#[cfg(target_os = "macos")]
-const TAR: &str = "/usr/bin/tar";
-#[cfg(target_os = "linux")]
-const TAR: &str = "/bin/tar";
-
 /// What the archive says it contains, without unpacking any of it.
 ///
 /// The listing pass exists so the whole archive can be judged before a byte is
 /// written; see `update_release::validate_members`.
 pub fn list_members(archive: &Path) -> Result<Vec<crate::update_release::Member>> {
-    let output = std::process::Command::new(TAR)
+    let output = std::process::Command::new(protocol::system_tool::tar())
         .arg("-tvzf")
         .arg(archive)
         .stdin(std::process::Stdio::null())
@@ -220,7 +213,7 @@ pub fn list_members(archive: &Path) -> Result<Vec<crate::update_release::Member>
 /// else can see.
 pub fn extract(archive: &Path, into: &Path) -> Result<()> {
     std::fs::create_dir_all(into).with_context(|| format!("creating {}", into.display()))?;
-    let status = std::process::Command::new(TAR)
+    let status = std::process::Command::new(protocol::system_tool::tar())
         .arg("-xzf")
         .arg(archive)
         .arg("-C")

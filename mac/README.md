@@ -339,6 +339,11 @@ anything. On Linux, `install-staged` installs the release's own verified binarie
 ones the installer handed over. Archives are listed and unpacked with `/bin/tar` (busybox's on
 Alpine reads the same).
 
+**NixOS** keeps nothing but `sh` and `env` in `/bin` and `/usr/bin`. The daemon and the updater then run `curl`,
+`tar` and `tailscale` from `/run/current-system/sw/bin`, and the installer has Nix fetch `openssl` for its own run.
+Everything is in your home folder, so a rebuild of the system keeps it. An agent has to be one that runs there, such as
+nixpkgs' `claude-code` or `codex`, installed for the system or for you.
+
 **Tailscale.** The CLI is looked for at `/usr/bin/tailscale` too, where the distribution packages
 put it. An address `tailscale ip` names counts only while this machine can bind it: after
 `tailscale down` the CLI still prints the node's addresses while the interface no longer carries
@@ -1807,7 +1812,7 @@ that is not valid JSON, whose every setting falls back to its default.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ws_port` | `8787` | WebSocket port. |
+| `ws_port` | `8787` | WebSocket port. A first install on Linux that finds another program listening on 8787 sets the next free one here. Computers look for each other on their own port, so one on another port is paired with a code and gets no messages from the others' sessions. |
 | `ws_bind` | tailnet IP | Explicit bind address; otherwise `tailscale ip -4`, else loopback. The QR host is never one known to point somewhere else: bound to loopback the daemon advertises loopback and `codeconnect pair` refuses to print a code, and bound off the tailnet it drops a name this Mac's resolver puts at another address — see [Pairing](#pairing) and [TLS](#tls). |
 | `ws_loopback` | `true` | Also listen on `127.0.0.1`, for tools on this Mac. The token is still required. |
 | `claude_bin` | auto | Explicit path to the `claude` to run. Unset, it is the first `claude` on `PATH` as your shell finds it, then `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin` and `/usr/local/bin`. A shell alias is not seen: if `claude` is an alias, set this to what it runs. A start checks the claude this list finds. |
@@ -1823,8 +1828,8 @@ that is not valid JSON, whose every setting falls back to its default.
 | `pairing_ttl_secs` | `300` | Pairing code lifetime. Clamped to 30…3600. |
 | `diff_max_bytes` | `524288` | `get_diff` cap; larger diffs come back with `truncated: true`. |
 | `diff_timeout_ms` | `10000` | Per-`git`-subcommand ceiling. |
-| `tailscale_bin` | auto | Explicit path to `tailscale`. Auto is the first of `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, the Tailscale app's own (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`) and `/usr/bin/tailscale` that exists. Set, it is the only one the daemon and `codeconnect` run: a path that does not exist means no Tailscale, as if it were not installed (no tailnet addresses, peers or messages between computers, and no certificate issued; a cached one still serves). A test or rig daemon sets one so it never reads this computer's tailnet. |
-| `git_bin` | auto | Explicit path to `git` (launchd has no shell PATH). Auto is `/usr/bin/git` when Apple's developer tools are installed, else Homebrew's or `/usr/local/bin/git`; with none, branches and changes are absent. |
+| `tailscale_bin` | auto | Explicit path to `tailscale`. Auto is the first of `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, the Tailscale app's own (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`), `/usr/bin/tailscale` and NixOS's (`/run/current-system/sw/bin/tailscale`) that exists. Set, it is the only one the daemon and `codeconnect` run: a path that does not exist means no Tailscale, as if it were not installed (no tailnet addresses, peers or messages between computers, and no certificate issued; a cached one still serves). A test or rig daemon sets one so it never reads this computer's tailnet. |
+| `git_bin` | auto | Explicit path to `git` (launchd has no shell PATH). Auto is `/usr/bin/git` when Apple's developer tools are installed, else Homebrew's or `/usr/local/bin/git`, else the one your shell had when CodeConnect was installed; with none, branches and changes are absent. |
 | `log_max_bytes` | `8388608` | Cap on each launchd log; one `.1` generation is kept, so the ceiling is twice this per stream. |
 | `log_rotate_secs` | `300` | How often the cap is checked. |
 | `ws_max_connections` | `64` | Live tailnet WebSocket connections. See [Bounds](#bounds). |

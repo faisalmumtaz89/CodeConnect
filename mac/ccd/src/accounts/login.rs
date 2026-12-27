@@ -858,7 +858,7 @@ fn identity_response(output: std::process::Output) -> Result<serde_json::Value> 
 
 fn bearer_command(url: &str) -> tokio::process::Command {
     use std::process::Stdio;
-    let mut command = tokio::process::Command::new("/usr/bin/curl");
+    let mut command = tokio::process::Command::new(protocol::system_tool::curl());
     command
         .env_clear()
         .args([

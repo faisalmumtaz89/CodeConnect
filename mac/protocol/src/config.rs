@@ -416,14 +416,15 @@ fn unknown_settings(given: &serde_json::Value, known: &serde_json::Value) -> Vec
 /// systemd user unit hands the daemon a shell `PATH`, so lookup is by known install
 /// location, never `which`, and the daemon and the CLI share it through
 /// [`Config::tailscale_candidates`], so "is Tailscale installed" cannot answer
-/// differently on the two sides of one machine. The last entry is where Linux
-/// distribution packages put it. Private: every lookup goes through the config, so
-/// `tailscale_bin` decides it.
+/// differently on the two sides of one machine. The last two are where Linux
+/// distribution packages and NixOS put it. Private: every lookup goes through the
+/// config, so `tailscale_bin` decides it.
 const TAILSCALE_LOCATIONS: &[&str] = &[
     "/usr/local/bin/tailscale",
     "/opt/homebrew/bin/tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/usr/bin/tailscale",
+    "/run/current-system/sw/bin/tailscale",
 ];
 
 /// Deserialize `agent_bins` tolerating `"agent_bins": null` and `{"claude": null}` so a null

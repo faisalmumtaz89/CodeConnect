@@ -717,7 +717,7 @@ fn fetch_own_release() -> Result<Vec<u8>> {
 /// silence, which is right for something nobody asked for. An update someone
 /// typed is the opposite: it has to say why it could not do what it was told.
 fn fetch_release(path: &str, what: &str) -> Result<Vec<u8>> {
-    let output = std::process::Command::new("/usr/bin/curl")
+    let output = std::process::Command::new(protocol::system_tool::curl())
         .args([
             "-q",
             "-fsS",

@@ -54,7 +54,7 @@ impl Rig {
             let package = vendor.join(format!("package-{version}"));
             std::fs::create_dir_all(package.join("bin")).unwrap();
             executable(&package.join("bin").join("codex"), &script);
-            let mut tar = std::process::Command::new(TAR);
+            let mut tar = std::process::Command::new(protocol::system_tool::tar());
             tar.arg("-czf")
                 .arg(&file)
                 .arg("-C")
