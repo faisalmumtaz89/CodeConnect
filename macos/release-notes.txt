@@ -1,1 +1,1 @@
-Replies are easier to read, with more room around lists, headings and code. A long running command stays inside the conversation, the Full Access line sits under the session's title, and Remove names the session it is about to remove.
+CodeConnect now installs and runs on NixOS, and on Linux it steps aside for another program on its port. In a conversation, lines such as “[1]: https://…” are no longer left out of a reply.
