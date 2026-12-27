@@ -340,7 +340,7 @@ ones the installer handed over. Archives are listed and unpacked with `/bin/tar`
 Alpine reads the same).
 
 **NixOS** keeps nothing but `sh` and `env` in `/bin` and `/usr/bin`. The daemon and the updater then run `curl`,
-`tar` and `tailscale` from `/run/current-system/sw/bin`, and the installer has Nix fetch `openssl` for its own run.
+`tar`, `busctl` and `tailscale` from `/run/current-system/sw/bin`, and the installer has Nix fetch `openssl` for its own run.
 Everything is in your home folder, so a rebuild of the system keeps it. An agent has to be one that runs there, such as
 nixpkgs' `claude-code` or `codex`, installed for the system or for you.
 
@@ -1812,7 +1812,7 @@ that is not valid JSON, whose every setting falls back to its default.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ws_port` | `8787` | WebSocket port. A first install on Linux that finds another program listening on 8787 sets the next free one here. Computers look for each other on their own port, so one on another port is paired with a code and gets no messages from the others' sessions. |
+| `ws_port` | `8787` | WebSocket port. A first install under systemd that finds another program listening on 8787 sets the next free one here. Computers look for each other on their own port, so one on another port is paired with a code and gets no messages from the others' sessions. |
 | `ws_bind` | tailnet IP | Explicit bind address; otherwise `tailscale ip -4`, else loopback. The QR host is never one known to point somewhere else: bound to loopback the daemon advertises loopback and `codeconnect pair` refuses to print a code, and bound off the tailnet it drops a name this Mac's resolver puts at another address — see [Pairing](#pairing) and [TLS](#tls). |
 | `ws_loopback` | `true` | Also listen on `127.0.0.1`, for tools on this Mac. The token is still required. |
 | `claude_bin` | auto | Explicit path to the `claude` to run. Unset, it is the first `claude` on `PATH` as your shell finds it, then `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin` and `/usr/local/bin`. A shell alias is not seen: if `claude` is an alias, set this to what it runs. A start checks the claude this list finds. |

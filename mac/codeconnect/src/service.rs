@@ -241,7 +241,7 @@ fn install(args: &[String]) -> Result<()> {
     unload_job()?;
 
     #[cfg(target_os = "linux")]
-    if !definition.exists() {
+    if !protocol::db_path().exists() {
         settle_port(&protocol::config_path())?;
     }
 
@@ -955,9 +955,9 @@ fn ensure_linger() -> Result<()> {
     Ok(())
 }
 
-/// A first install's port. When another program listens on the one CodeConnect uses everywhere, ccd would end at every
-/// start, so the next free one is kept in `config` as `ws_port`, where it stays the same for the devices paired with it.
-/// A `config` that names a port, or that cannot be read, is left as it is.
+/// The port of a computer no daemon has run on yet, so that no device is paired with it. When another program listens on
+/// the one CodeConnect uses everywhere, ccd would end at every start, so the next free one is kept in `config` as
+/// `ws_port`. A `config` that names a port, or that cannot be read, is left as it is.
 #[cfg(target_os = "linux")]
 fn settle_port(config: &Path) -> Result<()> {
     let mut settings = match std::fs::read_to_string(config) {
@@ -1494,8 +1494,6 @@ fn unit_document(ccd: &Path, path_value: &str) -> String {
 #   run, and the other helpers it starts to outlive it, are left running.
 # * The log files are truncated in place by ccd itself once they pass its cap;
 #   systemd appends to them.
-# * UnsetEnvironment: with that mark, which a sign-in can leave in systemd's own
-#   environment, NixOS's login shells keep the short PATH below.
 [Unit]
 Description=CodeConnect daemon (ccd)
 
@@ -1505,7 +1503,6 @@ Restart=on-failure
 RestartSec={throttle}
 KillMode=process
 Environment={path} {home} CODECONNECT_LOG=info CODECONNECT_SERVICE={label}
-UnsetEnvironment=__NIXOS_SET_ENVIRONMENT_DONE
 StandardOutput=append:{stdout}
 StandardError=append:{stderr}
 
@@ -1860,8 +1857,8 @@ mod tests {
         }
     }
 
-    /// A first install steps aside for a program that listens on the usual port, and keeps the port it took beside the
-    /// person's other settings; a port the person chose stays, whoever listens on it.
+    /// A computer's first daemon steps aside for a program that listens on the usual port, and keeps the port it took
+    /// beside the person's other settings; a port the person chose stays, whoever listens on it.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_first_install_steps_aside_for_a_program_on_its_port() {

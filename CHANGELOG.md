@@ -6,7 +6,7 @@ User-facing changes, newest first. Mac releases are cut per
 ## CodeConnect 0.19.90
 
 - CodeConnect installs and runs on NixOS. The installer has Nix fetch the one tool NixOS comes without, for that run alone, and everything stays in your home folder when the system is rebuilt.
-- On Linux, a first install steps aside for a program already listening on port 8787: CodeConnect takes the next free port and says which.
+- On Linux with systemd, a first install steps aside for a program already listening on port 8787: CodeConnect takes the next free port and says which.
 - On the Mac, lines such as “[1]: https://…” at the start of a part of a reply are no longer left out.
 
 ## CodeConnect 0.19.89, with the iPhone app 1.1.64

@@ -3996,8 +3996,13 @@ pub(crate) fn give_up_if_ended(
     Ok(())
 }
 
-/// What CodeConnect's own service definition sets for the daemon alone.
-const SERVICE_ONLY: [&str; 2] = ["CODECONNECT_LOG", "CODECONNECT_SERVICE"];
+/// What a phone start leaves behind: what CodeConnect's own service definition sets for the daemon alone, and the mark
+/// with which NixOS's login shells keep the `PATH` they are given.
+const LEFT_BEHIND: [&str; 3] = [
+    "CODECONNECT_LOG",
+    "CODECONNECT_SERVICE",
+    "__NIXOS_SET_ENVIRONMENT_DONE",
+];
 
 /// Where this daemon keeps its state, and the `TMUX_TMPDIR` it was given: a phone start has
 /// to reach this daemon, and a rig's must not fall back to the owner's tmux server, so these
@@ -4074,7 +4079,7 @@ fn phone_environment_from(
         }
         None => own,
     };
-    for name in SERVICE_ONLY {
+    for name in LEFT_BEHIND {
         environment.remove(OsStr::new(name));
     }
     let names_an_encoding = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| {
@@ -4130,11 +4135,8 @@ fn session_environment(own: &HashMap<OsString, OsString>) -> Option<HashMap<OsSt
 /// it is. `None` when the manager cannot be asked.
 #[cfg(not(target_os = "macos"))]
 fn session_environment(_own: &HashMap<OsString, OsString>) -> Option<HashMap<OsString, OsString>> {
-    let busctl = ["/usr/bin/busctl", "/bin/busctl"]
-        .iter()
-        .find(|path| Path::new(path).is_file())?;
     let output = crate::spawn::output_std(
-        std::process::Command::new(busctl)
+        std::process::Command::new(protocol::system_tool::at("/usr/bin/busctl"))
             .args([
                 "--user",
                 "--json=short",
@@ -7978,6 +7980,7 @@ mod tests {
             ("HOME", "/home/me"),
             ("CODECONNECT_LOG", "info"),
             ("CODECONNECT_SERVICE", "com.codeconnect.ccd"),
+            ("__NIXOS_SET_ENVIRONMENT_DONE", "1"),
             ("INVOCATION_ID", "unit-only"),
             ("CODECONNECT_HOME", "/home/me/.cc"),
             ("TMUX_TMPDIR", "/tmp/t"),
@@ -7987,6 +7990,7 @@ mod tests {
             ("HOME", "/home/me"),
             ("LANG", "C.UTF-8"),
             ("SSH_AUTH_SOCK", "/run/user/1000/agent"),
+            ("__NIXOS_SET_ENVIRONMENT_DONE", "1"),
         ]);
         assert_eq!(
             phone_environment_from(own.clone(), Some(session)),
@@ -8008,7 +8012,7 @@ mod tests {
             fallback.get(OsStr::new("PATH")),
             Some(&"/service/bin:/usr/bin".into())
         );
-        for name in SERVICE_ONLY {
+        for name in LEFT_BEHIND {
             assert!(!fallback.contains_key(OsStr::new(name)), "{name}");
         }
     }
