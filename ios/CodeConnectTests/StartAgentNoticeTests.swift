@@ -4,12 +4,15 @@ import XCTest
 
 /// **What the start form says about an agent that can't start** (screen 31, one rule for every agent): the model menu
 /// leaves it out; the form names, in the computer's own sentence, each one that is installed but signed out, and when
-/// none can start, every one. One the computer lacks is otherwise not mentioned: one agent is enough.
+/// none can start, every one. One that can't start for another reason is also named when it has an account here; else it is
+/// not mentioned: one agent is enough.
 final class StartAgentNoticeTests: XCTestCase {
     private let choices = StartModels.choices([StartModelChoice(agent: .claude, model: nil, label: "Default", detail: nil)])
 
-    private func notices(_ states: [(StartAgent, StartModels)]) -> [StartContext.AgentNotice] {
-        StartContext.notices(states)
+    private func notices(
+        _ states: [(StartAgent, StartModels)], withAccount: Set<StartAgent> = []
+    ) -> [StartContext.AgentNotice] {
+        StartContext.notices(states, withAccount: withAccount)
     }
 
     func testASignedOutAgentIsNamedWhileAnotherCanStart() {
@@ -26,6 +29,14 @@ final class StartAgentNoticeTests: XCTestCase {
     func testAnAgentThatCantStartIsSilentWhileAnotherCan() {
         XCTAssertEqual(notices([(.claude, choices), (.codex, .missing("Codex isn’t installed on Studio."))]), [])
         XCTAssertEqual(notices([(.claude, .missing("Claude Code isn’t installed on Studio.")), (.codex, choices)]), [])
+    }
+
+    /// One the person has an account for says why it can't start, though another can.
+    func testAnAgentWithAnAccountSaysWhyItCantStart() {
+        let old = "Claude Code 2.1.223 on Studio is too old."
+        let states: [(StartAgent, StartModels)] = [(.claude, .missing(old)), (.codex, choices)]
+        XCTAssertEqual(notices(states, withAccount: [.claude, .codex]), [.init(agent: .claude, sentence: old)])
+        XCTAssertEqual(notices(states, withAccount: [.codex]), [])
     }
 
     func testWhenNoneCanStartEveryOneSaysWhy() {

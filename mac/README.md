@@ -707,8 +707,9 @@ fetched again while the list names the same version and file. Only the approved 
 use are kept, and your own installs are never changed.
 
 A start runs, in order: `claude_bin` or `codex_bin` when set; your own install when it is as new as the approved version
-or newer; our approved copy; your own install. Our copy stands in only for a vendor's install that is older (native, npm
-or Homebrew) and only while you have not turned its updates off (`DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
+or newer; our approved copy; your own install. Our copy stands in only for an older install that is a vendor's (native,
+npm or Homebrew) or is too old for a start (below Claude Code 2.1.268 or Codex 0.167.0), and only while you have not
+turned its updates off (`DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
 `autoUpdatesChannel: "stable"` in Claude Code's settings, or either variable in your login shell;
 `check_for_update_on_startup = false` in Codex's), and it is downloaded only where it would be run.
 

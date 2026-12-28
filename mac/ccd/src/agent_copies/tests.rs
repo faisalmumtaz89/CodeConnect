@@ -437,9 +437,9 @@ async fn the_first_start_sees_updates_turned_off_in_the_shell_profile() {
 const NATIVE: &str = ".local/share/claude/versions/2.1.300";
 const NPM: &str = "npm/lib/node_modules/@openai/codex/bin/codex";
 
-/// Our copy is run in place of an older vendor install of either agent, and nothing else.
+/// Our copy is run in place of an older vendor install of either agent, and of any install too old to start.
 #[test]
-fn our_copy_replaces_an_older_vendor_install_only() {
+fn our_copy_replaces_an_older_vendor_install_and_any_too_old_to_start() {
     let computer = Computer::new();
     let claude = AgentKind::Claude;
     let ours = computer.copy(&claude, "2.1.400");
@@ -460,7 +460,8 @@ fn our_copy_replaces_an_older_vendor_install_only() {
         (NATIVE, "2.1.400 (Claude Code)", false),
         (NATIVE, "2.1.401 (Claude Code)", false),
         (NATIVE, "no version here", false),
-        ("tools/claude", "2.1.300 (Claude Code)", false),
+        ("tools/claude", "2.1.268 (Claude Code)", false),
+        ("tools/claude", "2.1.267 (Claude Code)", true),
     ] {
         let own = computer.own(&claude, at, says);
         let expected = if takes_ours { &ours } else { &own };
@@ -470,7 +471,7 @@ fn our_copy_replaces_an_older_vendor_install_only() {
             "{at}: {says}"
         );
     }
-    let own = computer.own(&claude, NATIVE, "2.1.300 (Claude Code)");
+    let own = computer.own(&claude, "tools/claude", "2.1.267 (Claude Code)");
     assert_eq!(
         computer.start_runs(&claude, Some(&own)),
         Some(own.clone()),
@@ -481,8 +482,13 @@ fn our_copy_replaces_an_older_vendor_install_only() {
 
     let codex = AgentKind::Codex;
     let ours = computer.copy(&codex, "0.200.0");
-    computer.own(&codex, NPM, "codex-cli 0.174.0");
-    assert_eq!(computer.start_runs(&codex, None), Some(ours));
+    for (at, says) in [
+        (NPM, "codex-cli 0.174.0"),
+        ("tools/codex", "codex-cli 0.166.9"),
+    ] {
+        computer.own(&codex, at, says);
+        assert_eq!(computer.start_runs(&codex, None), Some(ours.clone()));
+    }
     let own = computer.own(&codex, NPM, "codex-cli 0.200.0");
     assert_eq!(computer.start_runs(&codex, None), Some(own));
 }
@@ -511,6 +517,12 @@ fn an_install_told_not_to_update_is_run_as_it_is() {
             "{text}"
         );
     }
+    let old = computer.own(&claude, "tools/claude", "2.1.267 (Claude Code)");
+    assert_eq!(
+        computer.start_runs(&claude, None),
+        Some(old),
+        "too old to start, and still the person's choice"
+    );
     std::fs::remove_file(&settings).unwrap();
     for name in ["DISABLE_UPDATES", "DISABLE_AUTOUPDATER"] {
         let mut environment = computer.environment();

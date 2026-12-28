@@ -532,9 +532,11 @@ struct StartStepsSheet: View {
             let current = modelInForce
             let context = modelSource
             let checking = context.startAgents.contains { context.models($0) == .checking }
+            let addable = context.startAgents.filter(canAddAccountTo)
             AgentModelSheet(
                 choices: context.modelChoices(inSandbox: sandbox != nil && agentComputer == nil), chosen: current, effort: effortSetting(for: current),
-                addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
+                addable: addable, addAccount: signIn,
+                notices: sandbox != nil && agentComputer == nil ? [] : context.agentNotices.filter { !addable.contains($0.agent) },
                 emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel,
                 permission: permissionSetting(for: current)
             )
@@ -798,7 +800,7 @@ struct StartStepsSheet: View {
                                 ?? (book.accounts(for: agent).isEmpty ? "Add Account" : "Choose account"), .account)
                     }
                     if let sentence = agent.runsWithoutAskingSentence {
-                        NoAskWarning(text: sentence).accessibilityIdentifier("start-no-ask")
+                        WarningLine(text: sentence).accessibilityIdentifier("start-no-ask")
                     }
                     if let problem = sandboxProblem ?? sandboxRefusal {
                         Text(problem)

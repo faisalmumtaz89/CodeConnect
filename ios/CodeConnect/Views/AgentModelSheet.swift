@@ -30,7 +30,7 @@ struct PermissionSetting {
     var current: MenuMode? { modes.first { $0.value == selected } ?? modes.first }
 }
 
-struct NoAskWarning: View {
+struct WarningLine: View {
     let text: String
 
     var body: some View {
@@ -66,6 +66,8 @@ struct AgentModelSheet: View {
     var addAccount: (StartAgent) -> Void = { _ in }
     /// What stands at the end of an agent's heading.
     var note: (StartAgent) -> String? = { _ in nil }
+    /// Why an agent of the computer's can't start, in its own words, under the models.
+    var notices: [StartContext.AgentNotice] = []
     /// Why the list is empty when nothing is typed.
     let emptyWords: String
     let choose: (StartModelChoice) -> Void
@@ -103,6 +105,7 @@ struct AgentModelSheet: View {
                             row(choice, last: choice == group.choices.last)
                         }
                     }
+                    ForEach(notices, id: \.agent) { WarningLine(text: $0.sentence) }
                     if !addable.isEmpty { addAccountRow }
                 }
                 // A provider chosen starts the list again from its top.
@@ -205,7 +208,7 @@ struct AgentModelSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        if let warning = agent.runsWithoutAsking { NoAskWarning(text: warning) }
+        if let warning = agent.runsWithoutAsking { WarningLine(text: warning) }
     }
 
     private func subtitle(_ choice: StartModelChoice) -> String {

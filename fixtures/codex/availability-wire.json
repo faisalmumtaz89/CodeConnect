@@ -4,7 +4,7 @@
       {
         "agent": "codex",
         "available": false,
-        "detail": "Codex 0.166.9 on this computer is older than 0.167.0, the oldest CodeConnect works with."
+        "detail": "Codex 0.166.9 on this computer is too old. CodeConnect needs 0.167.0 or later. Update it, or try again in a few minutes if you just installed CodeConnect."
       }
     ],
     "projects": [],

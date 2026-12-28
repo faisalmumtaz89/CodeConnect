@@ -4,9 +4,10 @@
 //! `<root>/agents/<agent>/approved` the version in force. A read or a fetch that fails changes nothing and is tried
 //! again at the next one. A copy that is neither approved nor run by a live run is removed.
 //!
-//! A start runs our copy only in place of an older vendor install the person lets update itself ([`replaces`]); a
-//! binary config.json names, and an install as new as the approved version, are run as they are. The person's own
-//! files are never changed, and nothing is fetched for a computer that would run no copy.
+//! A start runs our copy only in place of an older vendor install, or of any install too old for a start, and only
+//! while the person lets the agent update itself ([`replaces`]); a binary config.json names, and an install as new as
+//! the approved version, are run as they are. The person's own files are never changed, and nothing is fetched for a
+//! computer that would run no copy.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -151,8 +152,9 @@ pub(crate) fn choose(
     Some(ours.map_or(found, |(ours, _)| ours))
 }
 
-/// Whether our copy of `agent` at `version` is run in place of `found`: not a binary config.json names, a vendor's
-/// own install, one the person has not told not to update, and older than `version`.
+/// Whether our copy of `agent` at `version` is run in place of `found`: not a binary config.json names, one the person
+/// has not told not to update, older than `version`, and a vendor's own install or below the agent's
+/// [`crate::start_session::floor`], which no start runs.
 pub(crate) fn replaces(
     agent: &AgentKind,
     environment: &HashMap<OsString, OsString>,
@@ -167,11 +169,13 @@ pub(crate) fn replaces(
     let Ok(program) = found.canonicalize() else {
         return false;
     };
-    vendor_install(agent, &program)
-        && !updates_off(agent, environment, Path::new(MANAGED_SETTINGS))
+    !updates_off(agent, environment, Path::new(MANAGED_SETTINGS))
         && own_version(environment, login_path, &program)
             .zip(parse_version(version))
-            .is_some_and(|(own, approved)| own < approved)
+            .is_some_and(|(own, approved)| {
+                own < approved
+                    && (vendor_install(agent, &program) || own < crate::start_session::floor(agent))
+            })
 }
 
 /// Whether `program`, links followed, is where a vendor's installer, npm or Homebrew puts `agent`.

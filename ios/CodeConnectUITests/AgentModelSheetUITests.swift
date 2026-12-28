@@ -19,11 +19,11 @@ final class AgentModelSheetUITests: XCTestCase {
     }
 
     /// The sheet, after the computer and the folder `query-parser`; `sandboxes`: the computer is a home that takes
-    /// them, with E2B added.
-    private func sheet(sandboxes: Bool = false) -> XCUIApplication {
+    /// them, with E2B added; `agents`: what the computer says of its agents.
+    private func sheet(sandboxes: Bool = false, agents: String = "picker") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_ACCOUNTS_WIRE", Self.book,
+            "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", agents, "-CC_ACCOUNTS_WIRE", Self.book,
             "-CC_FIXTURE_REAL_NAMES", "YES",
         ] + (sandboxes ? ["-CC_FIXTURE_SANDBOXES", "YES", "-CC_FIXTURE_SANDBOX_HOME", "YES"] : [])
         app.launch()
@@ -55,6 +55,32 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(app.buttons["start-summary-Agent"].exists || app.buttons["start-summary-Model"].exists)
         tap(row)
         XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the row opens the same sheet")
+    }
+
+    /// An agent with an account that is too old to start says so under the models, whether or not another can start.
+    func testAnAgentTooOldToStartSaysSo() {
+        func old(_ agent: String, _ name: String, _ has: String, _ needs: String) -> (wire: String, words: String) {
+            let words = "\(name) \(has) on studio is too old. CodeConnect needs \(needs) or later. "
+                + "Update it, or try again in a few minutes if you just installed CodeConnect."
+            return (#"{"agent":"\#(agent)","available":false,"detail":"\#(words)"}"#, words)
+        }
+        let claude = old("claude", "Claude Code", "2.1.223", "2.1.268")
+        let codex = old("codex", "Codex", "0.146.0", "0.167.0")
+        let works = #"{"agent":"codex","available":true,"signed_in":true,"models":[{"value":"gpt-6.1-sol","label":"GPT-6.1-Sol"}]}"#
+        for (name, agents, said) in [
+            ("one", [claude.wire, works], [claude.words]), ("none", [claude.wire, codex.wire], [claude.words, codex.words]),
+        ] {
+            let app = sheet(agents: "[\(agents.joined(separator: ","))]")
+            for words in said {
+                let line = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+                XCTAssertTrue(line.waitForExistence(timeout: 10), "\(name): \(words)")
+            }
+            XCTAssertEqual(app.buttons["agent-model-row-codex-default"].exists, name == "one")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "agent-too-old-\(name)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
     }
 
     /// With a sandbox chosen, the sheet opened again from Ready says nothing of this computer's model for Default: the

@@ -2509,6 +2509,15 @@ const CLAUDE_TOOLS_FLOOR: (u32, u32, u32) = (2, 1, 356);
 /// engine was measured on.
 const CODEX_FLOOR: (u32, u32, u32) = (0, 167, 0);
 
+/// The lowest version of `agent`, Claude Code or Codex, a start on this computer runs.
+pub(crate) fn floor(agent: &AgentKind) -> (u64, u64, u64) {
+    let (major, minor, patch) = match agent {
+        AgentKind::Codex => CODEX_FLOOR,
+        _ => CLAUDE_FLOOR,
+    };
+    (major.into(), minor.into(), patch.into())
+}
+
 /// The name the sentences give `agent`.
 fn product(agent: &AgentKind) -> &str {
     agent.product_name()
@@ -2571,7 +2580,7 @@ pub(crate) async fn claude_preflight(
 }
 
 /// The computer the refusals name: its name as the system shows it, or "this
-/// computer". Each sentence states the fact only; what to do about it is the app's.
+/// computer". Each sentence states the fact; what to do about it is the app's, save for an agent to update.
 pub(crate) fn this_computer() -> String {
     crate::machine::computer_name().unwrap_or_else(|| "this computer".to_string())
 }
@@ -2715,8 +2724,8 @@ async fn version_at_floor(
         return Err((
             StartFailure::LaunchFailed,
             format!(
-                "{} {version} on {} is older than {major}.{minor}.{patch}, the oldest \
-                 CodeConnect works with.",
+                "{} {version} on {} is too old. CodeConnect needs {major}.{minor}.{patch} or later. \
+                 Update it, or try again in a few minutes if you just installed CodeConnect.",
                 product(agent),
                 this_computer()
             ),
@@ -8789,7 +8798,8 @@ esac"#;
         codex_says(&codex, "codex", CODEX_API_KEY);
         let listed = codex_listed(&rig, &KnownAgents::default()).await;
         let floor = format!(
-            "Codex 0.166.9 on {} is older than 0.167.0, the oldest CodeConnect works with.",
+            "Codex 0.166.9 on {} is too old. CodeConnect needs 0.167.0 or later. \
+             Update it, or try again in a few minutes if you just installed CodeConnect.",
             this_computer()
         );
         assert_eq!(
@@ -9178,7 +9188,8 @@ esac"#;
     async fn claude_below_the_floor_is_refused_with_the_floor_sentence() {
         let rig = recording("floor");
         let sentence = format!(
-            "Claude Code 2.1.267 on {} is older than 2.1.268, the oldest CodeConnect works with.",
+            "Claude Code 2.1.267 on {} is too old. CodeConnect needs 2.1.268 or later. \
+             Update it, or try again in a few minutes if you just installed CodeConnect.",
             this_computer()
         );
         rig.claude_says("version", "2.1.267 (Claude Code)\n");

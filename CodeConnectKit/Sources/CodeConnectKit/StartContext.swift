@@ -166,18 +166,24 @@ public struct StartContext {
     }
 
     /// What the start form says about agents that can't start here (screen 31; one rule for every agent).
-    public var agentNotices: [AgentNotice] { Self.notices(startAgents.map { ($0, models($0)) }) }
+    public var agentNotices: [AgentNotice] {
+        Self.notices(
+            startAgents.map { ($0, models($0)) },
+            withAccount: Set(startAgents.filter { model.accountBook?.accounts(for: $0).isEmpty == false }))
+    }
 
     /// Each agent installed but signed out, while another can start; every agent, when none can. One that can't start
-    /// for another reason is not mentioned while another can: the computer's answer doesn't say whether it is missing or
-    /// below the floor, and one agent is enough. Nothing while the computer hasn't answered.
-    nonisolated static func notices(_ states: [(StartAgent, StartModels)]) -> [AgentNotice] {
+    /// for another reason is mentioned while another can only when the person has an account for it here
+    /// (`withAccount`): one agent is enough. Nothing while the computer hasn't answered.
+    nonisolated static func notices(
+        _ states: [(StartAgent, StartModels)], withAccount: Set<StartAgent>
+    ) -> [AgentNotice] {
         guard !states.contains(where: { $0.1 == .checking }) else { return [] }
         let none = !states.contains { if case .choices = $0.1 { true } else { false } }
         return states.compactMap { agent, state in
             switch state {
             case .signedOut(let sentence): AgentNotice(agent: agent, sentence: sentence)
-            case .missing(let sentence) where none: AgentNotice(agent: agent, sentence: sentence)
+            case .missing(let sentence) where none || withAccount.contains(agent): AgentNotice(agent: agent, sentence: sentence)
             case .missing, .checking, .choices: nil
             }
         }
