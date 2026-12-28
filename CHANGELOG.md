@@ -3,6 +3,11 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.91, with the iPhone app 1.1.65
+
+- A Claude Code or Codex too old for CodeConnect no longer keeps a session from starting, however it was installed: CodeConnect downloads its own copy of the approved version and uses that. Your own copy is not changed, and one whose updates you turned off is still respected.
+- Where that copy cannot be used, such as Claude Code on NixOS, CodeConnect says which version it needs and to update it. The iPhone now shows this too, also while another agent can start.
+
 ## CodeConnect 0.19.90
 
 - CodeConnect installs and runs on NixOS. The installer has Nix fetch the one tool NixOS comes without, for that run alone, and everything stays in your home folder when the system is rebuilt.

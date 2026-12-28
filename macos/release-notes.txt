@@ -1,1 +1,1 @@
-CodeConnect now installs and runs on NixOS, and on Linux it steps aside for another program on its port. In a conversation, lines such as “[1]: https://…” are no longer left out of a reply.
+A Claude Code or Codex that is too old for CodeConnect no longer keeps a session from starting: CodeConnect downloads a newer copy and uses that, and leaves yours as it is. Where it cannot, it says which version it needs.
